@@ -8,22 +8,31 @@
     "build": "next build",
     "start": "next start",
     "receiver": "tsx scripts/telegram-receiver.ts",
+    "automation": "tsx scripts/automation-worker.ts",
+    "automation:once": "tsx scripts/automation-worker.ts --once",
+    "automation:self-test": "tsx scripts/automation-worker.ts --once --self-test",
+    "migrate": "tsx scripts/migrate-records.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@mozilla/readability": "^0.6.0",
     "dotenv": "^17.2.3",
+    "jsdom": "^29.1.1",
     "linkify-it": "^5.0.0",
     "next": "^16.2.9",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "redis": "^6.0.1",
+    "turndown": "^7.2.4",
     "zod": "^4.2.1"
   },
   "devDependencies": {
+    "@types/jsdom": "^28.0.3",
     "@types/linkify-it": "^5.0.0",
     "@types/node": "^25.0.3",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
+    "@types/turndown": "^5.0.6",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3"
   },

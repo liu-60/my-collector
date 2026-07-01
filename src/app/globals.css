@@ -124,6 +124,27 @@ h1 {
   overflow: hidden;
 }
 
+.promptPanel {
+  margin-bottom: 18px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.promptPanel textarea {
+  display: block;
+  width: 100%;
+  min-height: 170px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  padding: 14px 18px;
+  color: var(--text);
+  font: inherit;
+  line-height: 1.6;
+  resize: vertical;
+}
+
 .tableHeader {
   display: flex;
   align-items: center;
@@ -149,7 +170,7 @@ h1 {
 
 table {
   width: 100%;
-  min-width: 860px;
+  min-width: 1180px;
   border-collapse: collapse;
 }
 
@@ -174,11 +195,29 @@ tbody tr:last-child td {
 
 .url {
   display: block;
-  max-width: 420px;
+  max-width: 320px;
   color: var(--accent-dark);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.number {
+  color: var(--accent-dark);
+  font-weight: 700;
+}
+
+.imagePrompt {
+  max-width: 220px;
+  color: var(--muted);
+}
+
+.rowError {
+  max-width: 320px;
+  margin: 8px 0 0;
+  color: var(--danger-text);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .status {
@@ -205,6 +244,53 @@ tbody tr:last-child td {
 .status.completed {
   background: #e7f6ee;
   color: var(--success);
+}
+
+.status.pending_publish {
+  background: #e9fbf8;
+  color: var(--accent-dark);
+}
+
+.status.failed {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--text);
+  padding: 0 10px;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button input {
+  display: none;
+}
+
+.button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.button.danger {
+  border-color: #f3b5b5;
+  color: var(--danger-text);
 }
 
 .empty {
