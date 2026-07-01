@@ -1,9 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getAppConfig } from "./app-config";
 import { safeFileName } from "./paths";
 import { systemPostJson } from "./system-http";
-
-const DEFAULT_MODEL = "DeepSeek-V4";
 
 type ChatCompletionResponse = {
   choices?: Array<{
@@ -25,9 +24,15 @@ export async function generateArticleWithDeepSeek(input: {
   prompt: string;
   newDir: string;
 }) {
-  const apiBase = requiredEnv("DEEPSEEK_API_BASE_URL").replace(/\/$/, "");
-  const apiKey = requiredEnv("DEEPSEEK_API_KEY");
-  const model = process.env.DEEPSEEK_MODEL || DEFAULT_MODEL;
+  const config = await getAppConfig();
+  const apiBase = config.llmApiBaseUrl.replace(/\/$/, "");
+  const apiKey = config.llmApiKey;
+  const model = config.llmModel;
+
+  if (!apiKey) {
+    throw new Error("LLM API key is not configured.");
+  }
+
   await fs.mkdir(input.newDir, { recursive: true });
 
   const articleResponse = await systemPostJson<ChatCompletionResponse>(
@@ -108,14 +113,4 @@ function extractTitle(markdown: string) {
     .split(/\r?\n/)
     .map((line) => line.replace(/^#+\s*/, "").trim())
     .find(Boolean) || "untitled";
-}
-
-function requiredEnv(name: string) {
-  const value = process.env[name];
-
-  if (!value) {
-    throw new Error(`${name} is required.`);
-  }
-
-  return value;
 }

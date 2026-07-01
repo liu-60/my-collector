@@ -32,6 +32,8 @@ records.sort((a, b) => {
 let maxNumber = 0;
 const used = new Set<number>();
 
+await redis.del(SEQUENCE_INDEX_KEY);
+
 for (const record of records) {
   const currentNumber = Number(record.item.number);
   let number = Number.isInteger(currentNumber) && currentNumber > 0 && !used.has(currentNumber) ? currentNumber : 0;

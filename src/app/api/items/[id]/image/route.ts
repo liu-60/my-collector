@@ -40,6 +40,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     ...item,
     newDir: itemNewDir,
     artifactUrl: path.dirname(itemNewDir),
+    generatedImagePath: outputPath,
   };
 
   if (await hasPublishReadyAssets(item)) {

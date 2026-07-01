@@ -15,7 +15,7 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
-  await fs.rm(itemRoot(item.number), { recursive: true, force: true });
+  await fs.rm(item.artifactUrl || itemRoot(item.number), { recursive: true, force: true });
   await deleteCollectorItem(redis, id);
   return NextResponse.json({ ok: true });
 }

@@ -5,10 +5,19 @@ export const itemStatusSchema = z.enum([
   "processing",
   "completed",
   "pending_publish",
+  "publishing",
+  "published",
   "failed",
 ]);
 
 export const sourceSchema = z.enum(["x", "wechat", "third_party"]);
+
+export const publishResultSchema = z.object({
+  platform: z.string(),
+  title: z.string().default(""),
+  postUrl: z.string().min(1),
+  publishedAt: z.string().datetime(),
+});
 
 export const collectorItemSchema = z.object({
   id: z.string(),
@@ -23,6 +32,11 @@ export const collectorItemSchema = z.object({
   oldMarkdownPath: z.string().default(""),
   newMarkdownPath: z.string().default(""),
   imagePrompt: z.string().default(""),
+  generatedImagePath: z.string().default(""),
+  publishUrl: z.string().default(""),
+  publishPlatform: z.string().default(""),
+  publishResults: z.array(publishResultSchema).default([]),
+  publishedAt: z.string().default(""),
   errorMessage: z.string().default(""),
   telegramMessageId: z.number(),
   telegramChatId: z.number(),
@@ -30,4 +44,5 @@ export const collectorItemSchema = z.object({
 
 export type ItemStatus = z.infer<typeof itemStatusSchema>;
 export type PlatformSource = z.infer<typeof sourceSchema>;
+export type PublishResult = z.infer<typeof publishResultSchema>;
 export type CollectorItem = z.infer<typeof collectorItemSchema>;

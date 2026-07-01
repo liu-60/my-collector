@@ -1,6 +1,7 @@
 import { config } from "dotenv";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { drainAutomationQueue } from "../src/lib/automation-runner";
 import { extractUrls } from "../src/lib/links";
 import { createCollectorItem, saveCollectorItems } from "../src/lib/items";
 import { getRedisClient } from "../src/lib/redis";
@@ -107,8 +108,16 @@ async function processUpdate(update: TelegramUpdate) {
 
   await saveCollectorItems(redis, items);
   await redis.sAdd(PROCESSED_UPDATES_KEY, updateId);
+  triggerAutomationDrain();
   await reply(message.chat.id, `Received ${items.length} link(s).`);
   console.log(`Update ${update.update_id}: saved ${items.length} link(s).`);
+}
+
+function triggerAutomationDrain() {
+  void drainAutomationQueue().catch((error: unknown) => {
+    console.error("Automation drain failed:", error);
+  });
+  console.log("Automation drain triggered in receiver process.");
 }
 
 async function telegramApi<T>(method: string, params: Record<string, string> = {}) {

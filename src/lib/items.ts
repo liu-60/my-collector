@@ -6,6 +6,7 @@ const INDEX_KEY = "collector:items:index";
 const ITEM_KEY_PREFIX = "collector:items:";
 const SEQUENCE_KEY = "collector:items:next-number";
 const SEQUENCE_INDEX_KEY = "collector:items:sequence-index";
+const NUMBER_LOCK_KEY = "collector:items:number-lock";
 
 export type NewCollectorItemInput = {
   url: string;
@@ -38,10 +39,10 @@ export async function saveCollectorItems(
     return;
   }
 
+  const numberedItems = await assignNextNumbers(redis, items);
   const multi = redis.multi();
 
-  for (const rawItem of items) {
-    const item = await assignNumber(redis, rawItem);
+  for (const item of numberedItems) {
     multi.set(`${ITEM_KEY_PREFIX}${item.id}`, JSON.stringify(item));
     multi.zAdd(INDEX_KEY, {
       score: new Date(item.collectedAt).getTime(),
@@ -125,16 +126,79 @@ export async function listCollectorItems(
   return values.map((value) => collectorItemSchema.parse(JSON.parse(requiredRedisValue(value))));
 }
 
-async function assignNumber(
+async function assignNextNumbers(
   redis: Awaited<ReturnType<typeof import("./redis").getRedisClient>>,
-  item: CollectorItem,
+  items: CollectorItem[],
 ) {
-  if (item.number > 1) {
-    return item;
+  const lockToken = crypto.randomUUID();
+  await acquireNumberLock(redis, lockToken);
+
+  try {
+    let next = (await getMaxStoredNumber(redis)) + 1;
+    const numberedItems = items.map((item) => collectorItemSchema.parse({ ...item, number: next++ }));
+    await redis.set(SEQUENCE_KEY, String(next - 1));
+    return numberedItems;
+  } finally {
+    await redis.eval(
+      `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`,
+      {
+        keys: [NUMBER_LOCK_KEY],
+        arguments: [lockToken],
+      },
+    );
+  }
+}
+
+async function getMaxStoredNumber(redis: Awaited<ReturnType<typeof import("./redis").getRedisClient>>) {
+  const ids = await redis.zRange(INDEX_KEY, 0, -1);
+  let max = 0;
+
+  for (const id of ids) {
+    const value = await redis.get(`${ITEM_KEY_PREFIX}${id}`);
+
+    if (!value) {
+      continue;
+    }
+
+    const parsed = collectorItemSchema.safeParse(JSON.parse(value));
+
+    if (parsed.success) {
+      max = Math.max(max, parsed.data.number);
+    }
   }
 
-  const number = await redis.incr(SEQUENCE_KEY);
-  return collectorItemSchema.parse({ ...item, number });
+  return max;
+}
+
+async function acquireNumberLock(
+  redis: Awaited<ReturnType<typeof import("./redis").getRedisClient>>,
+  lockToken: string,
+) {
+  const deadline = Date.now() + 10_000;
+
+  while (Date.now() < deadline) {
+    const result = await redis.set(NUMBER_LOCK_KEY, lockToken, {
+      NX: true,
+      PX: 10_000,
+    });
+
+    if (result === "OK") {
+      return;
+    }
+
+    await sleep(100);
+  }
+
+  throw new Error("编号生成锁获取超时。");
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function requiredRedisValue(value: string | null) {
