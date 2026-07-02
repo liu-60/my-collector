@@ -20,18 +20,55 @@ body {
     sans-serif;
 }
 
-.appShell {
+a {
+  color: #1677ff;
+  text-decoration: none;
+}
+
+a:hover {
+  color: #0958d9;
+}
+
+.ant-app {
+  min-height: 100vh;
+}
+
+.consoleShell {
   min-height: 100vh;
   background: #f5f7fb;
 }
 
-.sideNav {
-  position: sticky;
+.consoleMainLayout {
+  min-width: 0;
+  background: #f5f7fb;
+}
+
+.consoleSider {
+  position: sticky !important;
   top: 0;
+  z-index: 10;
   height: 100vh;
-  padding: 22px 12px;
-  background: linear-gradient(180deg, #eef4ff 0%, #f6f8ff 100%) !important;
-  border-right: 1px solid #edf0f5;
+  overflow: hidden;
+  background: linear-gradient(180deg, #eef4ff 0%, #f8fbff 100%) !important;
+  border-right: 1px solid #e8edf6;
+}
+
+.consoleSider .ant-layout-sider-children {
+  position: relative;
+  min-height: 100vh;
+  padding: 20px 12px;
+}
+
+.consoleSider .ant-menu,
+.ant-drawer .ant-menu {
+  border-inline-end: 0 !important;
+  background: transparent;
+}
+
+.consoleSider .ant-menu-item,
+.ant-drawer .ant-menu-item {
+  height: 42px;
+  border-radius: 8px;
 }
 
 .brand {
@@ -49,6 +86,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
   width: 28px;
   height: 28px;
   border-radius: 8px;
@@ -56,19 +94,30 @@ body {
   color: #ffffff;
 }
 
-.sideNav .ant-menu {
-  border-inline-end: 0 !important;
-  background: transparent;
+.brandText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.sideNav .ant-menu-item {
-  height: 42px;
-  border-radius: 22px;
+.consoleShellCollapsed .brand {
+  justify-content: center;
+}
+
+.consoleShellCollapsed .brandText {
+  display: none;
+}
+
+.collapseButton {
+  position: absolute;
+  right: 16px;
+  bottom: 70px;
 }
 
 .sideFoot {
   position: absolute;
-  bottom: 20px;
+  bottom: 18px;
   left: 20px;
   color: #7b8495;
   font-size: 12px;
@@ -78,29 +127,54 @@ body {
 .mainContent {
   width: min(100%, 1240px);
   margin: 0 auto;
-  padding: 44px 28px;
+  padding: 40px 28px;
 }
 
-.topBar {
-  margin-bottom: 26px;
+.mobileMenuButton {
+  position: sticky;
+  top: 12px;
+  z-index: 20;
+  margin-bottom: 12px;
+  box-shadow: 0 8px 20px rgba(31, 41, 55, 0.08);
+}
+
+.drawerBrand {
+  margin: 0 0 18px;
+}
+
+.pageStack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.pageHeader {
+  min-height: 58px;
+}
+
+.pageHeader h1.ant-typography {
+  margin: 0 0 6px;
+  font-size: 30px;
+  line-height: 1.2;
+}
+
+.infoBand {
+  border-radius: 8px;
 }
 
 .searchInput {
-  width: 320px;
+  width: min(360px, 100%);
 }
 
-.mobileTitle {
-  margin: 0 !important;
-}
-
-.statsRow {
-  margin-bottom: 20px;
+.statusSelect {
+  width: 180px;
 }
 
 .statCard,
 .sectionCard {
-  border: 0;
-  box-shadow: 0 10px 30px rgba(31, 41, 55, 0.05);
+  border: 1px solid #eef1f6;
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(31, 41, 55, 0.045);
 }
 
 .statCard .ant-statistic-title {
@@ -112,17 +186,13 @@ body {
 }
 
 .statIcon {
-  color: #94a3b8;
+  color: #8fa1b8;
   font-size: 22px;
-}
-
-.sectionCard {
-  margin-bottom: 22px;
 }
 
 .linkText {
   display: inline-block;
-  max-width: 360px;
+  max-width: 100%;
   overflow: hidden;
   color: #1677ff;
   text-overflow: ellipsis;
@@ -131,6 +201,7 @@ body {
 }
 
 .promptCell {
+  width: 100%;
   max-width: 320px;
 }
 
@@ -142,14 +213,43 @@ body {
   line-height: 1.45;
 }
 
+.fullWidth {
+  width: 100%;
+}
+
+.pathText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outputRow {
+  padding: 8px 0;
+  border-bottom: 1px solid #eef1f6;
+}
+
+.outputRow:last-child {
+  border-bottom: 0;
+}
+
+.outputLink {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .mobileList {
   width: 100%;
 }
 
 .mobileRecord {
-  border: 0;
+  border: 1px solid #eef1f6;
+  border-radius: 8px;
   background: #ffffff;
-  box-shadow: 0 8px 22px rgba(31, 41, 55, 0.06);
+  box-shadow: 0 8px 22px rgba(31, 41, 55, 0.05);
 }
 
 .mobileRecord .ant-card-body {
@@ -157,7 +257,7 @@ body {
 }
 
 .mobileUrl {
-  max-width: 220px;
+  max-width: 260px;
   margin: 8px 0 6px !important;
   overflow: hidden;
   color: #1677ff;
@@ -165,28 +265,84 @@ body {
   white-space: nowrap;
 }
 
+.mobileActions {
+  margin-top: 14px;
+}
+
+.centerCard .ant-card-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 260px;
+}
+
+.promptLibraryCard .ant-card-body {
+  padding-top: 12px;
+}
+
+.editorCard {
+  border: 1px solid #eef1f6;
+  border-radius: 8px;
+}
+
+.editorHeader {
+  margin-bottom: 12px;
+}
+
+.editorHeader h3.ant-typography {
+  margin: 0 0 6px;
+}
+
+.editorMeta {
+  margin-top: 10px;
+}
+
+.compactParagraph {
+  margin-bottom: 0 !important;
+}
+
+.logDetail {
+  padding: 8px 0;
+}
+
+.logPre {
+  max-height: 360px;
+  margin: 0;
+  overflow: auto;
+  color: #1f2937;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 @media (max-width: 767px) {
   .mainContent {
-    padding: 16px;
+    padding: 14px;
   }
 
-  .topBar {
-    margin-bottom: 14px;
+  .pageHeader {
+    align-items: flex-start !important;
+    flex-direction: column;
+    gap: 12px !important;
   }
 
-  .topBar > .ant-space:last-child .ant-badge {
-    display: none;
+  .pageHeader h1.ant-typography {
+    font-size: 22px;
   }
 
-  .sectionCard {
-    margin-bottom: 16px;
-  }
-
-  .sectionCard .ant-card-body {
-    padding: 16px;
-  }
-
+  .sectionCard .ant-card-body,
   .statCard .ant-card-body {
     padding: 16px;
+  }
+
+  .statusSelect {
+    width: 100%;
+  }
+
+  .editorMeta {
+    align-items: flex-start !important;
+    flex-direction: column;
+    gap: 4px;
   }
 }

@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getAppConfig } from "./app-config";
+import { saveLlmLog } from "./llm-logs";
 import { safeFileName } from "./paths";
+import { getPromptLibrary } from "./prompt";
 import { systemPostJson } from "./system-http";
 
 type ChatCompletionResponse = {
@@ -26,10 +28,11 @@ export type GeneratedArticle = {
 
 export async function generateArticleWithDeepSeek(input: {
   sourceMarkdown: string;
-  prompt: string;
+  prompt?: string;
   newDir: string;
 }) {
   const config = await getAppConfig();
+  const prompts = await getPromptLibrary();
   const apiBase = config.llmApiBaseUrl.replace(/\/$/, "");
   const apiKey = config.llmApiKey;
   const model = config.llmModel;
@@ -40,27 +43,23 @@ export async function generateArticleWithDeepSeek(input: {
 
   await fs.mkdir(input.newDir, { recursive: true });
 
-  const articleResponse = await callChatCompletion(apiBase, apiKey, model, 0.7, [
-    {
-      role: "system",
-      content: `${input.prompt}
-
-额外输出约束：
-1. 必须用以下标签包裹输出：
-<ARTICLE>
-Markdown 正文
-</ARTICLE>
-<IMAGE_PROMPT>
-50 字以内中文封面生成提示词
-</IMAGE_PROMPT>
-2. <ARTICLE> 内只放文章 Markdown 正文。
-3. <IMAGE_PROMPT> 内只放图片提示词。`,
-    },
-    {
-      role: "user",
-      content: `请基于以下采集到的 Markdown 参考内容生成新文章：\n\n${input.sourceMarkdown}`,
-    },
-  ]);
+  const articleResponse = await callChatCompletion({
+    purpose: "文章生成",
+    apiBase,
+    apiKey,
+    model,
+    temperature: 0.7,
+    messages: [
+      {
+        role: "system",
+        content: `${input.prompt ?? prompts.article_main.content}\n\n${prompts.article_format.content}`,
+      },
+      {
+        role: "user",
+        content: `请基于以下采集到的 Markdown 参考内容生成新文章：\n\n${input.sourceMarkdown}`,
+      },
+    ],
+  });
 
   const combinedContent = extractContent(articleResponse, "文章生成失败：模型没有返回正文。");
   const parsed = await parseOrRepairTaggedContent({
@@ -68,6 +67,7 @@ Markdown 正文
     apiKey,
     model,
     combinedContent,
+    repairPrompt: prompts.article_repair.content,
   });
   const markdown = parsed.markdown;
   const title = extractTitle(markdown);
@@ -82,24 +82,55 @@ Markdown 正文
   } satisfies GeneratedArticle;
 }
 
-async function callChatCompletion(
-  apiBase: string,
-  apiKey: string,
-  model: string,
-  temperature: number,
-  messages: ChatMessage[],
-) {
-  return await systemPostJson<ChatCompletionResponse>(
-    `${apiBase}/chat/completions`,
-    {
-      Authorization: `Bearer ${apiKey}`,
-    },
-    {
-      model,
-      temperature,
-      messages,
-    },
-  );
+async function callChatCompletion(input: {
+  purpose: string;
+  apiBase: string;
+  apiKey: string;
+  model: string;
+  temperature: number;
+  messages: ChatMessage[];
+}) {
+  const startedAt = new Date();
+  try {
+    const response = await systemPostJson<ChatCompletionResponse>(
+      `${input.apiBase}/chat/completions`,
+      {
+        Authorization: `Bearer ${input.apiKey}`,
+      },
+      {
+        model: input.model,
+        temperature: input.temperature,
+        messages: input.messages,
+      },
+    );
+    const finishedAt = new Date();
+    await saveLlmLog({
+      purpose: input.purpose,
+      model: input.model,
+      temperature: input.temperature,
+      status: "success",
+      startedAt: startedAt.toISOString(),
+      finishedAt: finishedAt.toISOString(),
+      durationMs: finishedAt.getTime() - startedAt.getTime(),
+      messages: input.messages,
+      responsePreview: extractContent(response, "").slice(0, 4000),
+    });
+    return response;
+  } catch (error) {
+    const finishedAt = new Date();
+    await saveLlmLog({
+      purpose: input.purpose,
+      model: input.model,
+      temperature: input.temperature,
+      status: "failed",
+      startedAt: startedAt.toISOString(),
+      finishedAt: finishedAt.toISOString(),
+      durationMs: finishedAt.getTime() - startedAt.getTime(),
+      messages: input.messages,
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
 }
 
 async function parseOrRepairTaggedContent(input: {
@@ -107,27 +138,28 @@ async function parseOrRepairTaggedContent(input: {
   apiKey: string;
   model: string;
   combinedContent: string;
+  repairPrompt: string;
 }) {
   try {
     return parseTaggedContent(input.combinedContent);
   } catch {
-    const repairResponse = await callChatCompletion(input.apiBase, input.apiKey, input.model, 0, [
-      {
-        role: "system",
-        content: `你只负责把输入内容整理为严格格式，不要改写文章，不要解释。
-必须输出：
-<ARTICLE>
-Markdown 正文
-</ARTICLE>
-<IMAGE_PROMPT>
-50字以内中文封面生成提示词
-</IMAGE_PROMPT>`,
-      },
-      {
-        role: "user",
-        content: input.combinedContent,
-      },
-    ]);
+    const repairResponse = await callChatCompletion({
+      purpose: "文章输出格式修复",
+      apiBase: input.apiBase,
+      apiKey: input.apiKey,
+      model: input.model,
+      temperature: 0,
+      messages: [
+        {
+          role: "system",
+          content: input.repairPrompt,
+        },
+        {
+          role: "user",
+          content: input.combinedContent,
+        },
+      ],
+    });
     const repaired = extractContent(repairResponse, "文章生成失败：模型修复输出为空。");
     return parseTaggedContent(repaired);
   }
@@ -153,11 +185,11 @@ function extractTaggedContent(content: string, tag: string) {
 function extractContent(response: ChatCompletionResponse, errorMessage: string) {
   const content = response.choices?.[0]?.message?.content?.trim();
 
-  if (!content) {
+  if (!content && errorMessage) {
     throw new Error(errorMessage);
   }
 
-  return content;
+  return content || "";
 }
 
 function extractTitle(markdown: string) {

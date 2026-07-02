@@ -134,7 +134,7 @@ async function assignNextNumbers(
   await acquireNumberLock(redis, lockToken);
 
   try {
-    let next = (await getMaxStoredNumber(redis)) + 1;
+    let next = (await getNextNumberBase(redis)) + 1;
     const numberedItems = items.map((item) => collectorItemSchema.parse({ ...item, number: next++ }));
     await redis.set(SEQUENCE_KEY, String(next - 1));
     return numberedItems;
@@ -152,6 +152,12 @@ return 0
       },
     );
   }
+}
+
+async function getNextNumberBase(redis: Awaited<ReturnType<typeof import("./redis").getRedisClient>>) {
+  const storedSequence = Number(await redis.get(SEQUENCE_KEY));
+  const maxStoredNumber = await getMaxStoredNumber(redis);
+  return Math.max(Number.isFinite(storedSequence) ? storedSequence : 0, maxStoredNumber);
 }
 
 async function getMaxStoredNumber(redis: Awaited<ReturnType<typeof import("./redis").getRedisClient>>) {
