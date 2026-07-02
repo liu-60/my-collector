@@ -3,10 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { captureUrlToOld } from "./content";
+import { getAppConfig } from "./app-config";
 import { generateImageToDir } from "./image-generation";
 import { createCollectorItem, getCollectorItem, nextProcessableItem, saveCollectorItems, updateCollectorItem } from "./items";
 import { generateArticleWithDeepSeek } from "./llm";
 import { newDir, oldDir } from "./paths";
+import { publishCollectorItem } from "./publish-service";
 import { hasPublishReadyAssets } from "./publication";
 import { getPrompt } from "./prompt";
 import { getRedisClient } from "./redis";
@@ -113,11 +115,24 @@ async function processAutomationItem(itemId: string, options: { writeSelfTestIma
       errorMessage: "",
     };
 
-    if (await hasPublishReadyAssets(updated)) {
+    const readyToPublish = await hasPublishReadyAssets(updated);
+
+    if (readyToPublish) {
       updated = { ...updated, status: "pending_publish" };
     }
 
     await updateCollectorItem(redis, updated);
+
+    const appConfig = await getAppConfig();
+    if (readyToPublish && appConfig.autoPublishEnabled && !options.writeSelfTestImage) {
+      console.log(`Publishing #${item.number}: ${appConfig.publishPlatforms.join(",")}`);
+      await publishCollectorItem(item.id);
+      const published = await getCollectorItem(redis, item.id);
+      await clearCurrentAutomationTask(`已发布 #${item.number}`);
+      console.log(`Done #${item.number}: ${published?.status || "published"}`);
+      return;
+    }
+
     await clearCurrentAutomationTask(`已完成 #${item.number}`);
     console.log(`Done #${item.number}: ${updated.status}`);
   } catch (error) {

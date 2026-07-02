@@ -12,6 +12,11 @@ type ChatCompletionResponse = {
   }>;
 };
 
+type ChatMessage = {
+  role: "system" | "user";
+  content: string;
+};
+
 export type GeneratedArticle = {
   title: string;
   markdown: string;
@@ -35,18 +40,10 @@ export async function generateArticleWithDeepSeek(input: {
 
   await fs.mkdir(input.newDir, { recursive: true });
 
-  const articleResponse = await systemPostJson<ChatCompletionResponse>(
-    `${apiBase}/chat/completions`,
+  const articleResponse = await callChatCompletion(apiBase, apiKey, model, 0.7, [
     {
-      Authorization: `Bearer ${apiKey}`,
-    },
-    {
-      model,
-      temperature: 0.7,
-      messages: [
-        {
-          role: "system",
-          content: `${input.prompt}
+      role: "system",
+      content: `${input.prompt}
 
 额外输出约束：
 1. 必须用以下标签包裹输出：
@@ -58,28 +55,89 @@ Markdown 正文
 </IMAGE_PROMPT>
 2. <ARTICLE> 内只放文章 Markdown 正文。
 3. <IMAGE_PROMPT> 内只放图片提示词。`,
-        },
-        {
-          role: "user",
-          content: `请基于以下采集到的 Markdown 参考内容生成新文章：\n\n${input.sourceMarkdown}`,
-        },
-      ],
     },
-  );
+    {
+      role: "user",
+      content: `请基于以下采集到的 Markdown 参考内容生成新文章：\n\n${input.sourceMarkdown}`,
+    },
+  ]);
 
   const combinedContent = extractContent(articleResponse, "文章生成失败：模型没有返回正文。");
-  const markdown = extractTaggedContent(combinedContent, "ARTICLE");
+  const parsed = await parseOrRepairTaggedContent({
+    apiBase,
+    apiKey,
+    model,
+    combinedContent,
+  });
+  const markdown = parsed.markdown;
   const title = extractTitle(markdown);
   const markdownPath = path.join(input.newDir, `${safeFileName(title)}.md`);
   await fs.writeFile(markdownPath, markdown.trim() + "\n", "utf8");
-  const imagePrompt = extractTaggedContent(combinedContent, "IMAGE_PROMPT").replace(/\s+/g, " ").trim().slice(0, 50);
 
   return {
     title,
     markdown,
     markdownPath,
-    imagePrompt,
+    imagePrompt: parsed.imagePrompt,
   } satisfies GeneratedArticle;
+}
+
+async function callChatCompletion(
+  apiBase: string,
+  apiKey: string,
+  model: string,
+  temperature: number,
+  messages: ChatMessage[],
+) {
+  return await systemPostJson<ChatCompletionResponse>(
+    `${apiBase}/chat/completions`,
+    {
+      Authorization: `Bearer ${apiKey}`,
+    },
+    {
+      model,
+      temperature,
+      messages,
+    },
+  );
+}
+
+async function parseOrRepairTaggedContent(input: {
+  apiBase: string;
+  apiKey: string;
+  model: string;
+  combinedContent: string;
+}) {
+  try {
+    return parseTaggedContent(input.combinedContent);
+  } catch {
+    const repairResponse = await callChatCompletion(input.apiBase, input.apiKey, input.model, 0, [
+      {
+        role: "system",
+        content: `你只负责把输入内容整理为严格格式，不要改写文章，不要解释。
+必须输出：
+<ARTICLE>
+Markdown 正文
+</ARTICLE>
+<IMAGE_PROMPT>
+50字以内中文封面生成提示词
+</IMAGE_PROMPT>`,
+      },
+      {
+        role: "user",
+        content: input.combinedContent,
+      },
+    ]);
+    const repaired = extractContent(repairResponse, "文章生成失败：模型修复输出为空。");
+    return parseTaggedContent(repaired);
+  }
+}
+
+function parseTaggedContent(content: string) {
+  return {
+    markdown: extractTaggedContent(content, "ARTICLE"),
+    imagePrompt: extractTaggedContent(content, "IMAGE_PROMPT").replace(/\s+/g, " ").trim().slice(0, 50),
+  };
 }
 
 function extractTaggedContent(content: string, tag: string) {

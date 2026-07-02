@@ -23,19 +23,13 @@ export async function generateImageToDir(prompt: string, outputDir: string) {
 
   await fs.mkdir(outputDir, { recursive: true });
   const apiBase = config.imageApiBaseUrl.replace(/\/$/, "");
-  const response = await systemPostJson<ImageGenerationResponse>(
-    `${apiBase}/images/generations`,
-    {
-      Authorization: `Bearer ${config.imageApiKey}`,
-    },
-    {
-      model: config.imageModel,
-      prompt,
-      n: 1,
-      size: "1024x1024",
-      response_format: "b64_json",
-    },
-  );
+  const response = await postImageGenerationWithRetry(apiBase, config.imageApiKey, {
+    model: config.imageModel,
+    prompt,
+    n: 1,
+    size: "1024x1024",
+    response_format: "b64_json",
+  });
 
   const image = response.data?.[0];
   const outputPath = path.join(outputDir, "generated-cover.png");
@@ -51,4 +45,38 @@ export async function generateImageToDir(prompt: string, outputDir: string) {
   }
 
   throw new Error("Image generation response did not contain an image.");
+}
+
+async function postImageGenerationWithRetry(
+  apiBase: string,
+  apiKey: string,
+  body: {
+    model: string;
+    prompt: string;
+    n: number;
+    size: string;
+    response_format: string;
+  },
+) {
+  const attempts = 2;
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await systemPostJson<ImageGenerationResponse>(
+        `${apiBase}/images/generations`,
+        {
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body,
+      );
+    } catch (error) {
+      if (attempt === attempts) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Image generation failed after ${attempts} attempts: ${message}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+
+  throw new Error("Image generation retry loop ended unexpectedly.");
 }

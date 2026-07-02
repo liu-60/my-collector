@@ -566,6 +566,7 @@ function ConfigModal({ open, config, onClose, onSaved }: { open: boolean; config
           <Col span={12}><Form.Item name="imageModel" label="图片模型" rules={[{ required: true }]}><Input /></Form.Item></Col>
           <Col span={24}><Form.Item name="imageApiKey" label={`图片模型 Key${config?.imageApiKeyConfigured ? "（已配置）" : ""}`}><Input.Password placeholder="留空则保持不变" /></Form.Item></Col>
           <Col span={12}><Form.Item name="imageGenerationEnabled" label="开启图片生成" valuePropName="checked"><Switch /></Form.Item></Col>
+          <Col span={12}><Form.Item name="autoPublishEnabled" label="产物就绪后自动发布" valuePropName="checked"><Switch /></Form.Item></Col>
           <Col span={12}>
             <Form.Item name="publishPlatforms" label="启用发布平台" rules={[{ required: true }]}>
               <Select mode="multiple" options={publishPlatformOptions} />

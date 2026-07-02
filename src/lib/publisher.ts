@@ -79,12 +79,13 @@ export async function publishWithContentFactoryPlatform(
 
 export async function publishWithContentFactory(
   dir: string,
-  options: { dryRun?: boolean } = {},
+  options: { dryRun?: boolean; platforms?: string[] } = {},
 ): Promise<SuccessfulPublishResult[]> {
   const config = await getAppConfig();
+  const platforms = options.platforms?.length ? options.platforms : config.publishPlatforms;
   const results: SuccessfulPublishResult[] = [];
 
-  for (const platform of config.publishPlatforms) {
+  for (const platform of platforms) {
     try {
       results.push(await publishWithContentFactoryPlatform(dir, platform, options));
     } catch (error) {
