@@ -13,6 +13,7 @@ import { hasPublishReadyAssets } from "./publication";
 import { getPrompt } from "./prompt";
 import { getRedisClient } from "./redis";
 import { clearCurrentAutomationTask, setCurrentAutomationTask } from "./task-status";
+import { saveTaskLog } from "./task-logs";
 
 const AUTOMATION_LOCK_KEY = "collector:automation:lock";
 
@@ -80,21 +81,40 @@ async function processAutomationItem(itemId: string, options: { writeSelfTestIma
   console.log(`Processing #${item.number}: ${item.url}`);
   await setCurrentAutomationTask(item);
   await updateCollectorItem(redis, { ...item, status: "processing", errorMessage: "" });
+  await logItemStep(item.id, item.number, "automation", "started", `Processing ${item.url}`);
 
   try {
     const itemOldDir = oldDir(item.number);
     const itemNewDir = newDir(item.number);
+
+    await logItemStep(item.id, item.number, "capture", "started", item.url);
     const captured = await captureUrlToOld(item.url, itemOldDir);
+    await logItemStep(
+      item.id,
+      item.number,
+      "capture",
+      "success",
+      `Captured markdown and ${captured.imagePaths.length} image(s)`,
+    );
+
     const prompt = await getPrompt();
+    await logItemStep(item.id, item.number, "article-llm", "started", "Generating article markdown");
     const generated = await generateArticleWithDeepSeek({
       sourceMarkdown: captured.markdown,
       prompt,
       newDir: itemNewDir,
     });
+    await logItemStep(item.id, item.number, "article-llm", "success", generated.markdownPath);
 
     const generatedImagePath = options.writeSelfTestImage
       ? await writeRandomPng(path.join(itemNewDir, "self-test-cover.png"))
-      : await generateImageToDir(generated.imagePrompt, itemNewDir);
+      : await generateImageWithCollectedFallback({
+          prompt: generated.imagePrompt,
+          outputDir: itemNewDir,
+          collectedImagePaths: captured.imagePaths,
+          itemId: item.id,
+          itemNumber: item.number,
+        });
 
     let updated = await getCollectorItem(redis, item.id);
 
@@ -128,12 +148,14 @@ async function processAutomationItem(itemId: string, options: { writeSelfTestIma
       console.log(`Publishing #${item.number}: ${appConfig.publishPlatforms.join(",")}`);
       await publishCollectorItem(item.id);
       const published = await getCollectorItem(redis, item.id);
-      await clearCurrentAutomationTask(`已发布 #${item.number}`);
+      await clearCurrentAutomationTask(`Published #${item.number}`);
+      await logItemStep(item.id, item.number, "automation", "success", `Published #${item.number}`);
       console.log(`Done #${item.number}: ${published?.status || "published"}`);
       return;
     }
 
-    await clearCurrentAutomationTask(`已完成 #${item.number}`);
+    await clearCurrentAutomationTask(`Completed #${item.number}`);
+    await logItemStep(item.id, item.number, "automation", "success", `Completed #${item.number}`);
     console.log(`Done #${item.number}: ${updated.status}`);
   } catch (error) {
     const latest = await getCollectorItem(redis, item.id);
@@ -142,13 +164,68 @@ async function processAutomationItem(itemId: string, options: { writeSelfTestIma
       await updateCollectorItem(redis, {
         ...latest,
         status: "failed",
-        errorMessage: error instanceof Error ? error.message : "自动化任务失败。",
+        errorMessage: error instanceof Error ? error.message : "automation task failed",
       });
     }
 
-    await clearCurrentAutomationTask(`处理失败 #${item.number}`);
+    await clearCurrentAutomationTask(`Failed #${item.number}`);
+    await logItemStep(
+      item.id,
+      item.number,
+      "automation",
+      "failed",
+      error instanceof Error ? error.message : "automation task failed",
+    );
     console.error(`Failed #${item.number}:`, error);
   }
+}
+
+async function generateImageWithCollectedFallback(input: {
+  prompt: string;
+  outputDir: string;
+  collectedImagePaths: string[];
+  itemId: string;
+  itemNumber: number;
+}) {
+  await logItemStep(input.itemId, input.itemNumber, "image-generation", "started", "Generating cover image");
+
+  try {
+    const generatedImagePath = await generateImageToDir(input.prompt, input.outputDir);
+    await logItemStep(
+      input.itemId,
+      input.itemNumber,
+      "image-generation",
+      "success",
+      generatedImagePath || "Image generation disabled",
+    );
+    return generatedImagePath;
+  } catch (error) {
+    await logItemStep(
+      input.itemId,
+      input.itemNumber,
+      "image-generation",
+      "failed",
+      error instanceof Error ? error.message : "image generation failed",
+    );
+    const fallbackImagePath = await copyLargestCollectedImage(input.collectedImagePaths, input.outputDir);
+    await logItemStep(input.itemId, input.itemNumber, "image-fallback", "success", fallbackImagePath);
+    return fallbackImagePath;
+  }
+}
+
+async function copyLargestCollectedImage(imagePaths: string[], outputDir: string) {
+  if (!imagePaths.length) {
+    throw new Error("Image generation failed and no collected image is available.");
+  }
+
+  const candidates = await Promise.all(imagePaths.map(async (imagePath) => ({
+    imagePath,
+    size: (await fs.stat(imagePath)).size,
+  })));
+  const largest = candidates.sort((left, right) => right.size - left.size)[0];
+  const outputPath = path.join(outputDir, `collected-cover${path.extname(largest.imagePath) || ".jpg"}`);
+  await fs.copyFile(largest.imagePath, outputPath);
+  return outputPath;
 }
 
 async function createSelfTestItem() {
@@ -157,7 +234,7 @@ async function createSelfTestItem() {
   const htmlPath = path.join(testDir, "source.html");
   await fs.writeFile(
     htmlPath,
-    `<!doctype html><html><head><title>中国开发者与 AI 工具链信任</title></head><body><article><h1>中国开发者与 AI 工具链信任</h1><p>一次 AI 平台规则变化，让开发者重新审视工具链自主能力、模型生态和技术信任边界。</p><p>当平台掌握规则解释权，开发者需要更可控的基础设施和更透明的技术协作环境。</p></article></body></html>`,
+    `<!doctype html><html><head><title>Collector self test</title></head><body><article><h1>Collector self test</h1><p>This local page verifies the capture, LLM, image, and queue orchestration path.</p><p>The worker should process it through the same item state machine used by real Telegram links.</p></article></body></html>`,
     "utf8",
   );
 
@@ -171,7 +248,7 @@ async function createSelfTestItem() {
   const saved = await getCollectorItem(redis, item.id);
 
   if (!saved) {
-    throw new Error("自测记录创建失败。");
+    throw new Error("self-test record was not created");
   }
 
   return saved;
@@ -190,6 +267,16 @@ async function writeRandomPng(outputPath: string) {
   color.copy(png, 41);
   await fs.writeFile(outputPath, png);
   return outputPath;
+}
+
+async function logItemStep(
+  itemId: string,
+  itemNumber: number,
+  step: string,
+  status: "started" | "success" | "failed" | "info",
+  message: string,
+) {
+  await saveTaskLog({ itemId, itemNumber, step, status, message });
 }
 
 async function acquireAutomationLock(redis: Awaited<ReturnType<typeof getRedisClient>>) {

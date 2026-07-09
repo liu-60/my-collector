@@ -2,6 +2,8 @@ import { getAppConfig } from "./app-config";
 import { getCollectorItem, updateCollectorItem } from "./items";
 import { PublishSequenceError, publishWithContentFactory } from "./publisher";
 import { getRedisClient } from "./redis";
+import { saveTaskLog } from "./task-logs";
+import { sendTelegramMessage, sendTelegramPhoto } from "./telegram";
 import type { PublishResult } from "./types";
 
 export async function publishCollectorItem(itemId: string, options: { dryRun?: boolean } = {}) {
@@ -24,6 +26,14 @@ export async function publishCollectorItem(itemId: string, options: { dryRun?: b
   await updateCollectorItem(redis, { ...item, status: "publishing", errorMessage: "" });
 
   try {
+    await saveTaskLog({
+      itemId: item.id,
+      itemNumber: item.number,
+      step: "publish",
+      status: "started",
+      message: `Publishing platforms: ${platformsToPublish.join(",") || "already complete"}`,
+    });
+
     const results = platformsToPublish.length
       ? await publishWithContentFactory(item.newDir, { ...options, platforms: platformsToPublish })
       : [];
@@ -38,6 +48,8 @@ export async function publishCollectorItem(itemId: string, options: { dryRun?: b
       platform: result.platform,
       title: result.title || "",
       postUrl: result.postUrl,
+      publishStatus: result.publishStatus || "",
+      qrScreenshot: result.qrScreenshot || "",
       publishedAt,
     })), config.publishPlatforms);
     const primary = publishResults[0];
@@ -52,6 +64,14 @@ export async function publishCollectorItem(itemId: string, options: { dryRun?: b
     };
 
     await updateCollectorItem(redis, updated);
+    await saveTaskLog({
+      itemId: updated.id,
+      itemNumber: updated.number,
+      step: "publish",
+      status: "success",
+      message: `Published platforms: ${publishResults.map((result) => result.platform).join(",")}`,
+    });
+    await notifyTelegramPublishResults(updated.telegramChatId, publishResults, updated.number, updated.id);
     return { item: updated, results };
   } catch (error) {
     item = await getCollectorItem(redis, itemId);
@@ -63,6 +83,8 @@ export async function publishCollectorItem(itemId: string, options: { dryRun?: b
             platform: result.platform,
             title: result.title || "",
             postUrl: result.postUrl,
+            publishStatus: result.publishStatus || "",
+            qrScreenshot: result.qrScreenshot || "",
             publishedAt,
           })), config.publishPlatforms)
         : item.publishResults;
@@ -75,10 +97,79 @@ export async function publishCollectorItem(itemId: string, options: { dryRun?: b
           ? completedResults.map((result) => result.platform).join(",")
           : item.publishPlatform,
         publishResults: completedResults,
-        errorMessage: error instanceof Error ? error.message : "发布失败。",
+        errorMessage: error instanceof Error ? error.message : "publish failed",
       });
+      await saveTaskLog({
+        itemId: item.id,
+        itemNumber: item.number,
+        step: "publish",
+        status: "failed",
+        message: error instanceof Error ? error.message : "publish failed",
+      });
+      if (error instanceof PublishSequenceError) {
+        for (const failure of error.failedResults) {
+          await saveTaskLog({
+            itemId: item.id,
+            itemNumber: item.number,
+            step: `publish:${failure.platform}`,
+            status: "failed",
+            message: failure.message,
+          });
+        }
+      }
+      if (completedResults.length) {
+        await notifyTelegramPublishResults(
+          item.telegramChatId,
+          completedResults,
+          item.number,
+          item.id,
+          `#${item.number} partial publish results (overall failed)`,
+        ).catch(() => undefined);
+      }
     }
 
+    throw error;
+  }
+}
+
+async function notifyTelegramPublishResults(
+  chatId: number,
+  results: PublishResult[],
+  itemNumber: number,
+  itemId: string,
+  heading = `#${itemNumber} publish completed`,
+) {
+  if (!chatId) {
+    return;
+  }
+
+  const lines = results.map((result) => {
+    const suffix = result.publishStatus ? ` (${result.publishStatus})` : "";
+    return `${result.platform}${suffix}: ${result.postUrl}`;
+  });
+
+  try {
+    await sendTelegramMessage(chatId, [heading, ...lines].join("\n"));
+    for (const result of results) {
+      if (result.qrScreenshot) {
+        await sendTelegramPhoto(chatId, result.qrScreenshot, `#${itemNumber} WeChat publish QR`);
+      }
+    }
+    await saveTaskLog({
+      itemId,
+      itemNumber,
+      step: "telegram-callback",
+      status: "success",
+      message: `Sent publish callback for #${itemNumber}`,
+    });
+  } catch (error) {
+    await saveTaskLog({
+      itemId,
+      itemNumber,
+      step: "telegram-callback",
+      status: "failed",
+      message: error instanceof Error ? error.message : "Telegram callback failed",
+    });
     throw error;
   }
 }

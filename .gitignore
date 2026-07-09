@@ -10,3 +10,7 @@ yarn-error.log*
 pnpm-debug.log*
 logs
 telegram-updates-debug.json
+.edge-runtime
+.redis
+.runtime
+.self-test/*

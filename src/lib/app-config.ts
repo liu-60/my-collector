@@ -10,6 +10,7 @@ export const supportedPublishPlatforms = [
 ] as const;
 
 const supportedPublishPlatformValues = supportedPublishPlatforms.map((platform) => platform.value) as readonly string[];
+const wechatPublishPlatforms = new Set(["wechat", "weixin"]);
 
 export const appConfigSchema = z.object({
   llmApiBaseUrl: z.string().url(),
@@ -40,7 +41,13 @@ export async function getAppConfig(): Promise<AppConfig> {
   const redis = await getRedisClient();
   const saved = await redis.get(CONFIG_KEY);
   const parsed = saved ? JSON.parse(saved) : {};
-  return appConfigSchema.parse({ ...defaultConfig(), ...parsed });
+  const config = appConfigSchema.parse({ ...defaultConfig(), ...parsed });
+  const publishPlatforms = orderPublishPlatforms(config.publishPlatforms);
+  return {
+    ...config,
+    publishPlatform: publishPlatforms[0],
+    publishPlatforms,
+  };
 }
 
 export async function getPublicAppConfig(): Promise<PublicAppConfig> {
@@ -83,7 +90,9 @@ function normalizePublishPlatforms(input: Partial<AppConfig>) {
     : input.publishPlatform
       ? [input.publishPlatform]
       : [];
-  const filtered = publishPlatforms.filter((platform) => supportedPublishPlatformValues.includes(platform));
+  const filtered = orderPublishPlatforms(
+    publishPlatforms.filter((platform) => supportedPublishPlatformValues.includes(platform)),
+  );
 
   return {
     ...input,
@@ -132,5 +141,17 @@ function parsePublishPlatforms(value = "") {
     .map((platform) => platform.trim())
     .filter((platform) => supportedPublishPlatformValues.includes(platform));
 
-  return parsed.length ? parsed : ["wechat", "toutiao", "baijiahao"];
+  return orderPublishPlatforms(parsed.length ? parsed : ["wechat", "toutiao", "baijiahao"]);
+}
+
+export function orderPublishPlatforms(platforms: string[]) {
+  const seen = new Set<string>();
+  const unique = platforms.filter((platform) => {
+    if (seen.has(platform)) return false;
+    seen.add(platform);
+    return true;
+  });
+  const regular = unique.filter((platform) => !wechatPublishPlatforms.has(platform));
+  const wechat = unique.filter((platform) => wechatPublishPlatforms.has(platform));
+  return [...regular, ...wechat];
 }

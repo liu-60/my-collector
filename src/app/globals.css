@@ -205,12 +205,22 @@ a:hover {
   max-width: 320px;
 }
 
+.promptCell.ant-space-vertical {
+  flex-direction: row;
+  align-items: center;
+}
+
+.promptCell .ant-space-item:first-child {
+  min-width: 0;
+  flex: 1;
+}
+
 .promptCell .ant-typography {
-  display: -webkit-box;
+  display: block;
   overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
   line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fullWidth {

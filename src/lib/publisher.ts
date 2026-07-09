@@ -9,6 +9,8 @@ type PublishResult = {
   platform?: string;
   title?: string;
   postUrl?: string;
+  publishStatus?: string;
+  qrScreenshot?: string;
   dryRun?: boolean;
   error?: string;
 };
@@ -24,6 +26,7 @@ export class PublishSequenceError extends Error {
     message: string,
     readonly platform: string,
     readonly completedResults: SuccessfulPublishResult[],
+    readonly failedResults: Array<{ platform: string; message: string }> = [],
   ) {
     super(message);
     this.name = "PublishSequenceError";
@@ -84,19 +87,28 @@ export async function publishWithContentFactory(
   const config = await getAppConfig();
   const platforms = options.platforms?.length ? options.platforms : config.publishPlatforms;
   const results: SuccessfulPublishResult[] = [];
+  const failures: Array<{ platform: string; message: string }> = [];
 
   for (const platform of platforms) {
     try {
       results.push(await publishWithContentFactoryPlatform(dir, platform, options));
     } catch (error) {
-      const completed = results.map((result) => result.platform).join(", ") || "none";
-      const message = error instanceof Error ? error.message : String(error);
-      throw new PublishSequenceError(
-        `Publish failed on ${platform}. Completed platforms: ${completed}. ${message}`,
+      failures.push({
         platform,
-        results,
-      );
+        message: error instanceof Error ? error.message : String(error),
+      });
     }
+  }
+
+  if (failures.length) {
+    const completed = results.map((result) => result.platform).join(", ") || "none";
+    const failed = failures.map((failure) => `${failure.platform}: ${failure.message}`).join("\n\n");
+    throw new PublishSequenceError(
+      `Publish failed on ${failures.map((failure) => failure.platform).join(", ")}. Completed platforms: ${completed}.\n\n${failed}`,
+      failures[0].platform,
+      results,
+      failures,
+    );
   }
 
   return results;

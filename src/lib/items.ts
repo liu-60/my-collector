@@ -36,7 +36,7 @@ export async function saveCollectorItems(
   items: CollectorItem[],
 ) {
   if (items.length === 0) {
-    return;
+    return [];
   }
 
   const numberedItems = await assignNextNumbers(redis, items);
@@ -55,6 +55,7 @@ export async function saveCollectorItems(
   }
 
   await multi.exec();
+  return numberedItems;
 }
 
 export async function getCollectorItem(

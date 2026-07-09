@@ -16,6 +16,8 @@ export const publishResultSchema = z.object({
   platform: z.string(),
   title: z.string().default(""),
   postUrl: z.string().min(1),
+  publishStatus: z.string().default(""),
+  qrScreenshot: z.string().default(""),
   publishedAt: z.string().datetime(),
 });
 

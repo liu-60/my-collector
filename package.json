@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "next dev",
     "dev:all": "powershell -ExecutionPolicy Bypass -File scripts/start-all.ps1",
+    "dev:stop": "powershell -ExecutionPolicy Bypass -File scripts/start-all.ps1 -Stop",
     "build": "next build",
     "start": "next start",
     "receiver": "tsx scripts/telegram-receiver.ts",

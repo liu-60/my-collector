@@ -357,11 +357,12 @@ export function DashboardClient() {
           </Space>
         ) : (
           <Table
+            size="small"
             rowKey="id"
             loading={loading}
             columns={columns}
             dataSource={filteredItems}
-            pagination={{ pageSize: 20, showSizeChanger: true }}
+            pagination={{ pageSize: 50, showSizeChanger: true, pageSizeOptions: [20, 50, 100] }}
             scroll={{ x: 1120, y: 560 }}
             tableLayout="fixed"
             virtual

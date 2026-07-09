@@ -5,6 +5,7 @@ import { drainAutomationQueue } from "../src/lib/automation-runner";
 import { extractUrls } from "../src/lib/links";
 import { createCollectorItem, saveCollectorItems } from "../src/lib/items";
 import { getRedisClient } from "../src/lib/redis";
+import { saveTaskLog } from "../src/lib/task-logs";
 
 config({ path: ".env.local", override: true });
 
@@ -106,7 +107,16 @@ async function processUpdate(update: TelegramUpdate) {
     }),
   );
 
-  await saveCollectorItems(redis, items);
+  const savedItems = await saveCollectorItems(redis, items);
+  for (const item of savedItems) {
+    await saveTaskLog({
+      itemId: item.id,
+      itemNumber: item.number,
+      step: "telegram-received",
+      status: "success",
+      message: item.url,
+    });
+  }
   await redis.sAdd(PROCESSED_UPDATES_KEY, updateId);
   triggerAutomationDrain();
   await reply(message.chat.id, `Received ${items.length} link(s).`);
