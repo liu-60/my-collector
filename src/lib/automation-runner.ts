@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { captureUrlToOld } from "./content";
 import { getAppConfig } from "./app-config";
+import { copyLargestImageToCover, findImagesRecursively } from "./cover-image";
 import { generateImageToDir } from "./image-generation";
 import { createCollectorItem, getCollectorItem, nextProcessableItem, saveCollectorItems, updateCollectorItem } from "./items";
 import { generateArticleWithDeepSeek } from "./llm";
@@ -111,7 +112,7 @@ async function processAutomationItem(itemId: string, options: { writeSelfTestIma
       : await generateImageWithCollectedFallback({
           prompt: generated.imagePrompt,
           outputDir: itemNewDir,
-          collectedImagePaths: captured.imagePaths,
+          oldDir: itemOldDir,
           itemId: item.id,
           itemNumber: item.number,
         });
@@ -183,7 +184,7 @@ async function processAutomationItem(itemId: string, options: { writeSelfTestIma
 async function generateImageWithCollectedFallback(input: {
   prompt: string;
   outputDir: string;
-  collectedImagePaths: string[];
+  oldDir: string;
   itemId: string;
   itemNumber: number;
 }) {
@@ -191,41 +192,70 @@ async function generateImageWithCollectedFallback(input: {
 
   try {
     const generatedImagePath = await generateImageToDir(input.prompt, input.outputDir);
+    if (!generatedImagePath) {
+      await logItemStep(
+        input.itemId,
+        input.itemNumber,
+        "image-generation",
+        "info",
+        "图片生成已关闭，使用采集到的最大图片作为封面",
+      );
+      const fallbackImagePath = await copyLargestOldImage(input.oldDir, input.outputDir);
+      await logItemStep(input.itemId, input.itemNumber, "image-fallback", "success", `已使用采集图片：${fallbackImagePath}`);
+      return fallbackImagePath;
+    }
     await logItemStep(
       input.itemId,
       input.itemNumber,
       "image-generation",
       "success",
-      generatedImagePath || "Image generation disabled",
+      generatedImagePath,
     );
     return generatedImagePath;
   } catch (error) {
+    const message = normalizeAutomationError(error);
     await logItemStep(
       input.itemId,
       input.itemNumber,
       "image-generation",
       "failed",
-      error instanceof Error ? error.message : "image generation failed",
+      message,
     );
-    const fallbackImagePath = await copyLargestCollectedImage(input.collectedImagePaths, input.outputDir);
-    await logItemStep(input.itemId, input.itemNumber, "image-fallback", "success", fallbackImagePath);
-    return fallbackImagePath;
+    if (/无图片可用/.test(message)) {
+      await logItemStep(input.itemId, input.itemNumber, "image-fallback", "failed", "无图片：old 目录没有可用图片");
+      throw error;
+    }
+    try {
+      const fallbackImagePath = await copyLargestOldImage(input.oldDir, input.outputDir);
+      await logItemStep(input.itemId, input.itemNumber, "image-fallback", "success", `已使用采集图片：${fallbackImagePath}`);
+      return fallbackImagePath;
+    } catch (fallbackError) {
+      await logItemStep(
+        input.itemId,
+        input.itemNumber,
+        "image-fallback",
+        "failed",
+        normalizeAutomationError(fallbackError),
+      );
+      throw fallbackError;
+    }
   }
 }
 
-async function copyLargestCollectedImage(imagePaths: string[], outputDir: string) {
-  if (!imagePaths.length) {
-    throw new Error("Image generation failed and no collected image is available.");
+function normalizeAutomationError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/not logged in|login is missing|is not logged in|login/i.test(message)) {
+    return `平台未登录：${message}`;
   }
+  if (/no collected image|no available image|无图片/i.test(message)) {
+    return `无图片：${message}`;
+  }
+  return message;
+}
 
-  const candidates = await Promise.all(imagePaths.map(async (imagePath) => ({
-    imagePath,
-    size: (await fs.stat(imagePath)).size,
-  })));
-  const largest = candidates.sort((left, right) => right.size - left.size)[0];
-  const outputPath = path.join(outputDir, `collected-cover${path.extname(largest.imagePath) || ".jpg"}`);
-  await fs.copyFile(largest.imagePath, outputPath);
-  return outputPath;
+async function copyLargestOldImage(itemOldDir: string, outputDir: string) {
+  const oldImages = await findImagesRecursively(itemOldDir);
+  return copyLargestImageToCover(oldImages, outputDir);
 }
 
 async function createSelfTestItem() {

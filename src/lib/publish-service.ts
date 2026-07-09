@@ -114,6 +114,7 @@ export async function publishCollectorItem(itemId: string, options: { dryRun?: b
             step: `publish:${failure.platform}`,
             status: "failed",
             message: failure.message,
+            details: failure.details,
           });
         }
       }

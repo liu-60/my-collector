@@ -1,8 +1,11 @@
 param(
   [int]$Port = 3000,
   [int]$RedisPort = 6379,
+  [string]$ContentFactoryDir = "",
   [switch]$NoTunnel,
   [switch]$NoEdge,
+  [switch]$NoContentFactoryCheck,
+  [switch]$RestartEdge,
   [switch]$Stop
 )
 
@@ -11,6 +14,8 @@ $Root = Split-Path -Parent $PSScriptRoot
 $LogDir = Join-Path $Root "logs"
 $RedisDir = Join-Path $Root ".redis"
 $RuntimeDir = Join-Path $Root ".runtime"
+$DefaultContentFactoryChild = Join-Path $Root "content-factory"
+$DefaultContentFactorySibling = Join-Path (Split-Path -Parent $Root) "content-factory"
 $EscapedRoot = [regex]::Escape($Root)
 $EscapedRedisDir = [regex]::Escape($RedisDir)
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
@@ -94,6 +99,38 @@ function Resolve-RedisServerPath {
   return ""
 }
 
+function Resolve-ContentFactoryDir {
+  if ($ContentFactoryDir) {
+    return (Resolve-Path -LiteralPath $ContentFactoryDir -ErrorAction Stop).Path
+  }
+  if ($env:CONTENT_FACTORY_DIR) {
+    return (Resolve-Path -LiteralPath $env:CONTENT_FACTORY_DIR -ErrorAction Stop).Path
+  }
+  if (Test-Path (Join-Path $DefaultContentFactoryChild "Ltool\scripts\collector-publish.js")) {
+    return (Resolve-Path -LiteralPath $DefaultContentFactoryChild).Path
+  }
+  if (Test-Path (Join-Path $DefaultContentFactorySibling "Ltool\scripts\collector-publish.js")) {
+    return (Resolve-Path -LiteralPath $DefaultContentFactorySibling).Path
+  }
+  throw "content-factory was not found. Run npm run content-factory:link or pass -ContentFactoryDir."
+}
+
+function Test-ContentFactoryReady {
+  param([string]$TargetDir)
+  $publisher = Join-Path $TargetDir "Ltool\scripts\collector-publish.js"
+  $packageJson = Join-Path $TargetDir "package.json"
+  if (-not (Test-Path $publisher)) {
+    throw "content-factory collector publisher not found: $publisher"
+  }
+  if (-not (Test-Path $packageJson)) {
+    throw "content-factory package.json not found: $packageJson"
+  }
+  if (-not (Test-Path (Join-Path $TargetDir "node_modules"))) {
+    Write-Warning "content-factory node_modules not found. Run npm install in $TargetDir before publishing."
+  }
+  Write-Host "content-factory: $TargetDir"
+}
+
 function Test-ProcessCommandLine {
   param([string]$Pattern)
   $process = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
@@ -168,9 +205,38 @@ function Stop-CollectorStack {
   Write-Host "Collector stack stopped."
 }
 
+function Save-LtoolLoginState {
+  param([string]$TargetDir)
+  $script = Join-Path $TargetDir "Ltool\scripts\save-edge-login-state.js"
+  if (-not (Test-Path $script)) {
+    Write-Warning "Ltool login state saver not found: $script"
+    return
+  }
+
+  $process = Start-Process -FilePath "node" `
+    -ArgumentList @($script, "--timeout", "15000") `
+    -WorkingDirectory $TargetDir `
+    -WindowStyle Hidden `
+    -Wait `
+    -PassThru `
+    -RedirectStandardOutput (Join-Path $LogDir "edge-login-state.out.log") `
+    -RedirectStandardError (Join-Path $LogDir "edge-login-state.err.log")
+  if ($process.ExitCode -eq 0) {
+    Write-Host "saved Ltool Edge login state"
+  } else {
+    Write-Warning "Ltool Edge login state was not saved. Check logs\edge-login-state.err.log."
+  }
+}
+
 if ($Stop) {
   Stop-CollectorStack
   exit 0
+}
+
+if (-not $NoContentFactoryCheck) {
+  $ResolvedContentFactoryDir = Resolve-ContentFactoryDir
+  Test-ContentFactoryReady -TargetDir $ResolvedContentFactoryDir
+  $env:CONTENT_FACTORY_DIR = $ResolvedContentFactoryDir
 }
 
 if (-not (Test-PortOpen $RedisPort)) {
@@ -198,15 +264,41 @@ if (-not (Test-PortOpen $RedisPort)) {
 if (-not $NoEdge) {
   $edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
   if (Test-Path $edge) {
-    $edgeProcess = Start-Process -FilePath $edge -ArgumentList @(
+    if ($RestartEdge) {
+      Stop-PidFile "edge-debug" "msedge\.exe.*--remote-debugging-port=9222"
+      Stop-MatchingCommandLine "edge-debug" "msedge\.exe.*--remote-debugging-port=9222.*ltool-edge-profile"
+    }
+    $edgeArgs = @(
       "--remote-debugging-port=9222",
-      "--no-first-run",
+      "--no-first-run"
+    )
+    if ($ResolvedContentFactoryDir) {
+      $edgeProfileDir = Join-Path $ResolvedContentFactoryDir ".playwright\ltool-edge-profile"
+      $edgeExtensionDir = Join-Path $ResolvedContentFactoryDir "Ltool\extension"
+      New-Item -ItemType Directory -Force -Path $edgeProfileDir | Out-Null
+      $edgeArgs += "--user-data-dir=$edgeProfileDir"
+      if (Test-Path $edgeExtensionDir) {
+        $edgeArgs += "--disable-extensions-except=$edgeExtensionDir"
+        $edgeArgs += "--load-extension=$edgeExtensionDir"
+      }
+    }
+    $edgeArgs += @(
       "https://mp.toutiao.com/",
       "https://baijiahao.baidu.com/",
       "https://mp.weixin.qq.com/"
-    ) -WindowStyle Hidden -PassThru
-    Save-PidFile -Name "edge-debug" -ProcessId $edgeProcess.Id
-    Write-Host "started edge remote debugging on 9222 (pid $($edgeProcess.Id))"
+    )
+    if (-not (Test-PortOpen 9222)) {
+      $edgeProcess = Start-Process -FilePath $edge -ArgumentList $edgeArgs -WindowStyle Hidden -PassThru
+      Save-PidFile -Name "edge-debug" -ProcessId $edgeProcess.Id
+      Wait-PortOpen -TargetPort 9222 -Name "edge debug" -TimeoutSeconds 30
+      Write-Host "started edge remote debugging on 9222 (pid $($edgeProcess.Id))"
+      if ($edgeProfileDir) { Write-Host "edge profile: $edgeProfileDir" }
+    } else {
+      Write-Host "edge debug port 9222 is already listening"
+    }
+    if ($ResolvedContentFactoryDir) {
+      Save-LtoolLoginState -TargetDir $ResolvedContentFactoryDir
+    }
   } else {
     Write-Warning "Microsoft Edge executable not found at $edge"
   }
@@ -241,5 +333,6 @@ if (-not $NoTunnel) {
 Write-Host ""
 Write-Host "Collector stack started."
 Write-Host "Local URL:  http://localhost:$Port"
+if ($ResolvedContentFactoryDir) { Write-Host "Content factory: $ResolvedContentFactoryDir" }
 Write-Host "Redis data: $RedisDir"
 Write-Host "Logs:       $LogDir"

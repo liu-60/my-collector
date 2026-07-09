@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { z } from "zod";
 import { getRedisClient } from "./redis";
 
@@ -119,6 +121,11 @@ function stripEmptySecret(input: Partial<AppConfig>, key: "llmApiKey" | "imageAp
 
 function defaultConfig(): AppConfig {
   const publishPlatforms = parsePublishPlatforms(process.env.PUBLISH_PLATFORMS || process.env.PUBLISH_PLATFORM);
+  const localContentFactory = path.resolve(process.cwd(), "content-factory");
+  const siblingContentFactory = path.resolve(process.cwd(), "..", "content-factory");
+  const contentFactoryDir =
+    process.env.CONTENT_FACTORY_DIR ||
+    (pathExists(localContentFactory) ? localContentFactory : siblingContentFactory);
 
   return {
     llmApiBaseUrl: process.env.DEEPSEEK_API_BASE_URL || "https://eaichat.ctyun.cn/ai/platform/v2/cp",
@@ -131,7 +138,7 @@ function defaultConfig(): AppConfig {
     autoPublishEnabled: process.env.AUTO_PUBLISH_ENABLED !== "false",
     publishPlatform: publishPlatforms[0],
     publishPlatforms,
-    contentFactoryDir: process.env.CONTENT_FACTORY_DIR || "C:\\Users\\Administrator\\Documents\\content-factory",
+    contentFactoryDir,
   };
 }
 
@@ -154,4 +161,8 @@ export function orderPublishPlatforms(platforms: string[]) {
   const regular = unique.filter((platform) => !wechatPublishPlatforms.has(platform));
   const wechat = unique.filter((platform) => wechatPublishPlatforms.has(platform));
   return [...regular, ...wechat];
+}
+
+function pathExists(value: string) {
+  return existsSync(value);
 }

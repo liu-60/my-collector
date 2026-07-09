@@ -70,9 +70,9 @@ export async function generateArticleWithDeepSeek(input: {
     repairPrompt: prompts.article_repair.content,
   });
   const markdown = parsed.markdown;
-  const title = extractTitle(markdown);
+  const title = limitTitle(extractTitle(markdown));
   const markdownPath = path.join(input.newDir, `${safeFileName(title)}.md`);
-  await fs.writeFile(markdownPath, markdown.trim() + "\n", "utf8");
+  await fs.writeFile(markdownPath, normalizeMarkdownTitle(markdown, title).trim() + "\n", "utf8");
 
   return {
     title,
@@ -203,4 +203,17 @@ function extractTitle(markdown: string) {
     .split(/\r?\n/)
     .map((line) => line.replace(/^#+\s*/, "").trim())
     .find(Boolean) || "untitled";
+}
+
+function limitTitle(title: string) {
+  const normalized = title.replace(/\s+/g, " ").trim() || "untitled";
+  return Array.from(normalized).slice(0, 25).join("");
+}
+
+function normalizeMarkdownTitle(markdown: string, title: string) {
+  if (/^#\s+.+$/m.test(markdown)) {
+    return markdown.replace(/^#\s+.+$/m, `# ${title}`);
+  }
+
+  return `# ${title}\n\n${markdown}`;
 }

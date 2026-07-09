@@ -17,6 +17,7 @@ import {
 } from "@ant-design/icons";
 import {
   App,
+  Alert,
   Badge,
   Button,
   Card,
@@ -39,6 +40,17 @@ import type { ColumnsType } from "antd/es/table";
 import type { UploadChangeParam } from "antd/es/upload";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { CollectorItem, ItemStatus } from "@/lib/types";
+
+type SystemStatus = {
+  status: "ok" | "warning" | "failed";
+  checkedAt: string;
+  checks: Array<{
+    key: string;
+    label: string;
+    status: "ok" | "warning" | "failed";
+    message: string;
+  }>;
+};
 
 const { Paragraph, Text, Title } = Typography;
 const { useBreakpoint } = Grid;
@@ -80,6 +92,8 @@ export function DashboardClient() {
   const [statusFilter, setStatusFilter] = useState("unpublished");
   const [lastRefreshText, setLastRefreshText] = useState("");
   const [outputItem, setOutputItem] = useState<CollectorItem | null>(null);
+  const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
+  const [systemLoading, setSystemLoading] = useState(false);
 
   async function loadData() {
     const response = await fetch("/api/items?limit=1000", { cache: "no-store" });
@@ -90,10 +104,18 @@ export function DashboardClient() {
     setLoading(false);
   }
 
+  async function loadSystemStatus() {
+    const response = await fetch("/api/system/status", { cache: "no-store" });
+    if (!response.ok) throw new Error("系统状态检查失败");
+    setSystemStatus(await response.json() as SystemStatus);
+  }
+
   useEffect(() => {
     loadData().catch((error) => message.error(error instanceof Error ? error.message : "加载失败"));
+    loadSystemStatus().catch(() => undefined);
     const timer = window.setInterval(() => {
       loadData().catch(() => undefined);
+      loadSystemStatus().catch(() => undefined);
     }, 5000);
     return () => window.clearInterval(timer);
   }, []);
@@ -195,6 +217,22 @@ export function DashboardClient() {
     }
     message.success("发布完成");
     await loadData();
+  }
+
+  async function restartSystemDependencies() {
+    setSystemLoading(true);
+    try {
+      const response = await fetch("/api/system/restart", { method: "POST" });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || "重启失败");
+      setSystemStatus(body as SystemStatus);
+      message.success("已重启依赖并完成检查");
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "重启失败");
+      await loadSystemStatus().catch(() => undefined);
+    } finally {
+      setSystemLoading(false);
+    }
   }
 
   function uploadProps(item: CollectorItem) {
@@ -306,6 +344,13 @@ export function DashboardClient() {
         </Space>
       </Flex>
 
+      <SystemStatusCard
+        status={systemStatus}
+        loading={systemLoading}
+        onRefresh={loadSystemStatus}
+        onRestart={restartSystemDependencies}
+      />
+
       <Row gutter={[16, 16]}>
         <Col xs={12} lg={6}><StatCard title="总链接" value={summary.total} icon={<LinkOutlined />} /></Col>
         <Col xs={12} lg={6}><StatCard title="未处理" value={summary.unprocessed} icon={<FileTextOutlined />} /></Col>
@@ -376,6 +421,45 @@ export function DashboardClient() {
         onCopy={copyText}
       />
     </div>
+  );
+}
+
+function SystemStatusCard({
+  status,
+  loading,
+  onRefresh,
+  onRestart,
+}: {
+  status: SystemStatus | null;
+  loading: boolean;
+  onRefresh: () => Promise<void>;
+  onRestart: () => Promise<void>;
+}) {
+  const visibleChecks = status?.checks.filter((check) => check.status !== "ok") ?? [];
+  const alertType = status?.status === "failed" ? "error" : status?.status === "warning" ? "warning" : "success";
+  const description = visibleChecks.length
+    ? visibleChecks.map((check) => `${check.label}: ${check.message}`).join("；")
+    : "Redis、content-factory、Edge、平台登录态等前置条件已满足。";
+
+  return (
+    <Card className="sectionCard">
+      <Alert
+        type={alertType}
+        showIcon
+        message={status ? `启动前置条件：${status.status === "ok" ? "正常" : status.status === "warning" ? "有提醒" : "未满足"}` : "正在检查启动前置条件"}
+        description={description}
+        action={(
+          <Space wrap>
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => onRefresh()} disabled={loading}>
+              重新检查
+            </Button>
+            <Button size="small" type="primary" loading={loading} onClick={() => onRestart()}>
+              重启并检查
+            </Button>
+          </Space>
+        )}
+      />
+    </Card>
   );
 }
 
