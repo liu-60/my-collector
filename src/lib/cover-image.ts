@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import sharp from "sharp";
 
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
 
@@ -16,7 +17,11 @@ export async function copyLargestImageToCover(imagePaths: string[], outputDir: s
 
   const candidates = (await Promise.all(imagePaths.map(async (imagePath) => {
     const stat = await fs.stat(imagePath).catch(() => null);
-    return stat?.isFile() ? { imagePath, size: stat.size } : null;
+    if (!stat?.isFile()) return null;
+    const metadata = await sharp(imagePath).metadata().catch(() => null);
+    return metadata?.format && metadata.width && metadata.height
+      ? { imagePath, size: stat.size }
+      : null;
   }))).filter((item): item is { imagePath: string; size: number } => Boolean(item));
 
   if (!candidates.length) {
@@ -28,6 +33,16 @@ export async function copyLargestImageToCover(imagePaths: string[], outputDir: s
   const outputPath = path.join(outputDir, `collected-cover${path.extname(largest.imagePath) || ".jpg"}`);
   await fs.copyFile(largest.imagePath, outputPath);
   return outputPath;
+}
+
+export async function clearManagedCoverFiles(outputDir: string) {
+  const entries = await fs.readdir(outputDir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  await Promise.all(entries
+    .filter((entry) => entry.isFile() && /^(?:generated|collected|self-test)-cover\.(?:png|jpe?g|webp|gif)$/i.test(entry.name))
+    .map((entry) => fs.rm(path.join(outputDir, entry.name), { force: true })));
 }
 
 async function walk(dir: string, results: string[]) {

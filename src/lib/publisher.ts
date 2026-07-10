@@ -1,5 +1,10 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
 import { getAppConfig } from "./app-config";
+
+const execFileAsync = promisify(execFile);
 
 type PublishResult = {
   success: boolean;
@@ -16,6 +21,21 @@ type SuccessfulPublishResult = PublishResult & {
   success: true;
   postUrl: string;
   platform: string;
+};
+
+export type PublishLifecycleEvent = {
+  type: "wechat-qr-ready";
+  platform: "wechat";
+  qrScreenshot: string;
+  validForMinutes: number;
+  expiresAt: string;
+  postUrl?: string;
+};
+
+type PublishOptions = {
+  dryRun?: boolean;
+  platforms?: string[];
+  onEvent?: (event: PublishLifecycleEvent) => void | Promise<void>;
 };
 
 export class PublishSequenceError extends Error {
@@ -40,7 +60,7 @@ class ContentFactoryPublishError extends Error {
 export async function publishWithContentFactoryPlatform(
   dir: string,
   platform: string,
-  options: { dryRun?: boolean } = {},
+  options: PublishOptions = {},
 ): Promise<SuccessfulPublishResult> {
   const config = await getAppConfig();
   const args = [
@@ -50,14 +70,23 @@ export async function publishWithContentFactoryPlatform(
     "--platform",
     platform,
     "--timeout",
-    "240000",
+    String(isWechatPlatform(platform) ? 30 * 60 * 1000 : 240_000),
   ];
 
   if (options.dryRun) {
     args.push("--dry-run");
   }
 
-  const { stdout, stderr } = await runContentFactory(args, config.contentFactoryDir, 300_000);
+  if (!options.dryRun) {
+    await releaseManagedEdgeDebugPort(config.contentFactoryDir);
+  }
+  const processTimeoutMs = isWechatPlatform(platform) ? 42 * 60 * 1000 : 300_000;
+  const { stdout, stderr } = await runContentFactory(
+    args,
+    config.contentFactoryDir,
+    processTimeoutMs,
+    options.onEvent,
+  );
 
   const result = parseCollectorPublishResult(stdout);
 
@@ -81,7 +110,7 @@ export async function publishWithContentFactoryPlatform(
 
 export async function publishWithContentFactory(
   dir: string,
-  options: { dryRun?: boolean; platforms?: string[] } = {},
+  options: PublishOptions = {},
 ): Promise<SuccessfulPublishResult[]> {
   const config = await getAppConfig();
   const platforms = options.platforms?.length ? options.platforms : config.publishPlatforms;
@@ -114,7 +143,12 @@ export async function publishWithContentFactory(
   return results;
 }
 
-function runContentFactory(args: string[], cwd: string, timeoutMs: number) {
+function runContentFactory(
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+  onEvent?: PublishOptions["onEvent"],
+) {
   return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
     const child = spawn(process.execPath, args, {
       cwd,
@@ -124,23 +158,41 @@ function runContentFactory(args: string[], cwd: string, timeoutMs: number) {
     let stderr = "";
     let settled = false;
     let timedOut = false;
+    let eventBuffer = "";
+    const pendingEvents: Promise<void>[] = [];
     let hardTimer: NodeJS.Timeout | undefined;
-    const timer = setTimeout(() => {
+    let timer: NodeJS.Timeout | undefined;
+    const armTimeout = (durationMs: number) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
       timedOut = true;
-      stderr += `\ncontent-factory timed out after ${timeoutMs}ms.`;
+      stderr += `\ncontent-factory timed out after ${durationMs}ms.`;
       stopProcessTree(child.pid);
       hardTimer = setTimeout(() => {
         if (settled) return;
         settled = true;
         reject(new ContentFactoryPublishError(
-          `content-factory timed out after ${timeoutMs}ms.`,
+          `content-factory timed out after ${durationMs}ms.`,
           formatProcessDetails(stdout, stderr),
         ));
       }, 5_000);
-    }, timeoutMs);
+      }, durationMs);
+    };
+    armTimeout(timeoutMs);
 
     child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString();
+      const text = chunk.toString();
+      stdout += text;
+      eventBuffer += text;
+      const lines = eventBuffer.split(/\r?\n/);
+      eventBuffer = lines.pop() || "";
+      for (const line of lines) {
+        const event = parsePublishLifecycleEvent(line);
+        if (event) {
+          armTimeout((event.validForMinutes + 2) * 60 * 1000);
+          if (onEvent) pendingEvents.push(Promise.resolve(onEvent(event)));
+        }
+      }
     });
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString();
@@ -148,15 +200,23 @@ function runContentFactory(args: string[], cwd: string, timeoutMs: number) {
     child.on("error", (error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (hardTimer) clearTimeout(hardTimer);
       reject(error);
     });
-    child.on("close", (code) => {
+    child.on("close", async (code) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (hardTimer) clearTimeout(hardTimer);
+      const event = parsePublishLifecycleEvent(eventBuffer);
+      if (event && onEvent) pendingEvents.push(Promise.resolve(onEvent(event)));
+      try {
+        await Promise.all(pendingEvents);
+      } catch (error) {
+        reject(error);
+        return;
+      }
       if (timedOut) {
         reject(new ContentFactoryPublishError(
           `content-factory timed out after ${timeoutMs}ms.`,
@@ -181,6 +241,22 @@ function runContentFactory(args: string[], cwd: string, timeoutMs: number) {
   });
 }
 
+export function parsePublishLifecycleEvent(line: string): PublishLifecycleEvent | null {
+  const prefix = "COLLECTOR_PUBLISH_EVENT ";
+  const trimmed = line.trim();
+  if (!trimmed.startsWith(prefix)) return null;
+  try {
+    const value = JSON.parse(trimmed.slice(prefix.length)) as PublishLifecycleEvent;
+    return value?.type === "wechat-qr-ready" && value.qrScreenshot ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function isWechatPlatform(platform: string) {
+  return platform === "wechat" || platform === "weixin";
+}
+
 function stopProcessTree(pid: number | undefined) {
   if (!pid) {
     return;
@@ -197,6 +273,78 @@ function stopProcessTree(pid: number | undefined) {
   } catch {
     // The process may have already exited between timeout and cleanup.
   }
+}
+
+async function releaseManagedEdgeDebugPort(contentFactoryDir: string) {
+  if (process.platform !== "win32") {
+    return;
+  }
+
+  const profileDirs = await resolveLtoolProfileDirCandidates(contentFactoryDir);
+  const script = [
+    `$patterns = @(${profileDirs.map((profileDir) => quotePowerShellString(userDataDirPattern(profileDir))).join(", ")})`,
+    "$matches = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {",
+    "  $profileMatched = $false",
+    "  foreach ($pattern in $patterns) {",
+    "    if ($_.CommandLine -match $pattern) { $profileMatched = $true; break }",
+    "  }",
+    "  $_.Name -match '^msedge(\\.exe)?$' -and",
+    "  $_.CommandLine -and",
+    "  $_.CommandLine -match '--remote-debugging-port=9222' -and",
+    "  $_.CommandLine -notmatch '(?:^|\\s)--type=' -and",
+    "  $profileMatched",
+    "})",
+    "foreach ($process in $matches) {",
+    "  & taskkill /PID $process.ProcessId /T /F | Out-Null",
+    "  if ($LASTEXITCODE -ne 0) { throw \"Failed to stop Edge debug process $($process.ProcessId).\" }",
+    "}",
+  ].join("\n");
+
+  try {
+    await execFileAsync("powershell", ["-NoProfile", "-Command", script], {
+      timeout: 15_000,
+      windowsHide: true,
+      maxBuffer: 1024 * 1024,
+    });
+    await fs.rm(path.join(process.cwd(), ".runtime", "edge-debug.pid.json"), { force: true }).catch(() => undefined);
+  } catch (error) {
+    throw new ContentFactoryPublishError(
+      `Unable to release the Edge 9222 process that is using the Ltool publish profile: ${formatError(error)}`,
+    );
+  }
+}
+
+async function resolveLtoolProfileDirCandidates(contentFactoryDir: string) {
+  const roots = [
+    contentFactoryDir,
+    path.resolve(process.cwd(), "content-factory"),
+  ];
+  const candidates = new Set<string>();
+
+  for (const root of roots) {
+    const profileDir = path.resolve(root, ".playwright", "ltool-edge-profile");
+    candidates.add(profileDir);
+    try {
+      candidates.add(await fs.realpath(profileDir));
+    } catch {
+      // The profile may not exist before the first Edge startup.
+    }
+  }
+
+  return [...candidates];
+}
+
+function quotePowerShellString(value: string) {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+function userDataDirPattern(profileDir: string) {
+  const escaped = escapeRegex(profileDir);
+  return `(?i)(?:^|\\s)--user-data-dir=(?:"${escaped}"|${escaped})(?=$|\\s)`;
+}
+
+function escapeRegex(value: string) {
+  return value.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 }
 
 function parseCollectorPublishResult(stdout: string) {
@@ -230,4 +378,8 @@ function normalizePublishError(message: string) {
     return `无图片：${message}`;
   }
   return message;
+}
+
+function formatError(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
 }

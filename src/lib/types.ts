@@ -37,6 +37,7 @@ export const collectorItemSchema = z.object({
   generatedImagePath: z.string().default(""),
   publishUrl: z.string().default(""),
   publishPlatform: z.string().default(""),
+  platformTitles: z.record(z.string(), z.string()).default({}),
   publishResults: z.array(publishResultSchema).default([]),
   publishedAt: z.string().default(""),
   errorMessage: z.string().default(""),

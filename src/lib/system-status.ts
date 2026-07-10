@@ -24,12 +24,22 @@ const loginCookieDomains = [
 ];
 
 export async function getSystemStatus() {
+  const redisCheck = await checkRedis();
+  if (redisCheck.status === "failed") {
+    return {
+      status: "failed" as const,
+      checkedAt: new Date().toISOString(),
+      checks: [redisCheck],
+    };
+  }
+  const config = await getAppConfig();
+  const enabledPlatforms = new Set(config.publishPlatforms.map((platform) => platform === "weixin" ? "wechat" : platform));
   const checks = await Promise.all([
-    checkRedis(),
-    checkContentFactory(),
-    checkEdgeDebugPort(),
+    Promise.resolve(redisCheck),
+    checkContentFactory(config.contentFactoryDir),
+    checkEdgeRuntime(config.contentFactoryDir),
     checkTelegramBotToken(),
-    ...loginCookieDomains.map(checkLoginState),
+    ...loginCookieDomains.filter((entry) => enabledPlatforms.has(entry.key)).map((entry) => checkLoginState(entry, config.contentFactoryDir)),
   ]);
   const status = checks.some((check) => check.status === "failed")
     ? "failed"
@@ -69,27 +79,36 @@ async function checkRedis(): Promise<SystemCheck> {
   }
 }
 
-async function checkContentFactory(): Promise<SystemCheck> {
+async function checkContentFactory(contentFactoryDir: string): Promise<SystemCheck> {
   try {
-    const config = await getAppConfig();
-    const publisher = path.join(config.contentFactoryDir, "Ltool", "scripts", "collector-publish.js");
+    const publisher = path.join(contentFactoryDir, "Ltool", "scripts", "collector-publish.js");
     await fs.access(publisher);
-    return ok("contentFactory", "content-factory", `发布入口已就绪：${config.contentFactoryDir}`);
+    return ok("contentFactory", "content-factory", `发布入口已就绪：${contentFactoryDir}`);
   } catch (error) {
     return failed("contentFactory", "content-factory", `content-factory 未就绪：${formatError(error)}`);
   }
 }
 
-async function checkEdgeDebugPort(): Promise<SystemCheck> {
+async function checkEdgeRuntime(contentFactoryDir: string): Promise<SystemCheck> {
+  const edgeCandidates = [
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  ];
+  const edgeExecutable = await firstAccessiblePath(edgeCandidates);
+  if (!edgeExecutable) {
+    return failed("edgeRuntime", "Edge 发布运行时", "未找到 Microsoft Edge，无法启动 Playwright 发布流程");
+  }
+
+  const profileDir = path.join(contentFactoryDir, ".playwright", "ltool-edge-profile");
   const listening = await isPortOpen(9222);
   if (!listening) {
-    return failed("edgeDebug", "Edge 调试端口", "Edge 9222 未监听，请点击重启或运行 npm run dev:all");
+    return ok("edgeRuntime", "Edge 发布运行时", `Edge 当前关闭；发布时会自动启动。发布 profile：${profileDir}`);
   }
 
   const isLtoolProfile = await hasLtoolEdgeDebugProcess();
   return isLtoolProfile
-    ? ok("edgeDebug", "Edge 调试端口", "Edge 9222 正在使用 Ltool 发布 profile")
-    : failed("edgeDebug", "Edge 调试端口", "Edge 9222 已监听，但不是 Ltool 发布 profile，请点击重启并检查");
+    ? ok("edgeRuntime", "Edge 发布运行时", "Ltool 登录窗口已打开；发布前会自动释放 profile，再由 Playwright 接管")
+    : warning("edgeRuntime", "Edge 发布运行时", "9222 正被其他进程使用；不阻止独立发布，但打开/维护 Ltool 登录窗口前需要释放该端口");
 }
 
 async function checkTelegramBotToken(): Promise<SystemCheck> {
@@ -98,10 +117,12 @@ async function checkTelegramBotToken(): Promise<SystemCheck> {
     : failed("telegram", "Telegram Bot", "未配置 TELEGRAM_BOT_TOKEN，发布结果和二维码无法回传 Telegram");
 }
 
-async function checkLoginState(input: { key: string; label: string; domains: string[] }): Promise<SystemCheck> {
+async function checkLoginState(
+  input: { key: string; label: string; domains: string[] },
+  contentFactoryDir: string,
+): Promise<SystemCheck> {
   try {
-    const config = await getAppConfig();
-    const statePath = path.join(config.contentFactoryDir, ".playwright", "ltool-edge-state.json");
+    const statePath = path.join(contentFactoryDir, ".playwright", "ltool-edge-state.json");
     const raw = await fs.readFile(statePath, "utf8");
     const state = JSON.parse(raw) as { cookies?: Array<{ domain?: string; expires?: number }> };
     const cookies = Array.isArray(state.cookies) ? state.cookies : [];
@@ -119,6 +140,18 @@ async function checkLoginState(input: { key: string; label: string; domains: str
   } catch (error) {
     return failed(`login:${input.key}`, input.label, `${input.label}未登录：${formatError(error)}`);
   }
+}
+
+async function firstAccessiblePath(candidates: string[]) {
+  for (const candidate of candidates) {
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch {
+      // Continue checking known installation locations.
+    }
+  }
+  return "";
 }
 
 async function hasLtoolEdgeDebugProcess() {
@@ -162,6 +195,10 @@ function isPortOpen(port: number) {
 
 function ok(key: string, label: string, message: string): SystemCheck {
   return { key, label, message, status: "ok" };
+}
+
+function warning(key: string, label: string, message: string): SystemCheck {
+  return { key, label, message, status: "warning" };
 }
 
 function failed(key: string, label: string, message: string): SystemCheck {

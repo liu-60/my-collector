@@ -60,13 +60,21 @@ export async function listTaskLogs(filterOrLimit: TaskLogFilter | number = {}) {
 
 export async function clearTaskLogs() {
   const redis = await getRedisClient();
-  const ids = await redis.zRange(TASK_LOG_INDEX_KEY, 0, -1);
   const multi = redis.multi();
+  const count = await queueClearTaskLogs(redis, multi);
+  await multi.exec();
+  return count;
+}
+
+export async function queueClearTaskLogs(
+  redis: Awaited<ReturnType<typeof getRedisClient>>,
+  multi: ReturnType<Awaited<ReturnType<typeof getRedisClient>>["multi"]>,
+) {
+  const ids = await redis.zRange(TASK_LOG_INDEX_KEY, 0, -1);
   for (const id of ids) {
     multi.del(`${TASK_LOG_KEY_PREFIX}${id}`);
   }
   multi.del(TASK_LOG_INDEX_KEY);
-  await multi.exec();
   return ids.length;
 }
 

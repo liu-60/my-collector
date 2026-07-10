@@ -66,3 +66,7 @@ npm run automation:self-test
 ```
 
 发送链接到 Telegram Bot 后，receiver 会写入 Redis 并直接触发自动化 drain。记录会从 `未处理` 进入 `处理中`，完成采集、LLM 改写和图片生成后进入 `待发布`。
+
+## 发布维护规范
+
+平台标题、封面降级、浏览器预校验、微信二维码确认、流程录制和测试数据清理的维护规则见 [多平台发布架构与维护规范](docs/PLATFORM_PUBLISHING_ARCHITECTURE.md)。修改平台 Playwright 动作前必须先取得失败证据或重新录制，不能用通用按钮猜测代替真实人工流程。

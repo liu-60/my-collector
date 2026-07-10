@@ -60,12 +60,20 @@ export async function listLlmLogs(limit = 100) {
 
 export async function clearLlmLogs() {
   const redis = await getRedisClient();
-  const ids = await redis.zRange(LLM_LOG_INDEX_KEY, 0, -1);
   const multi = redis.multi();
+  const count = await queueClearLlmLogs(redis, multi);
+  await multi.exec();
+  return count;
+}
+
+export async function queueClearLlmLogs(
+  redis: Awaited<ReturnType<typeof getRedisClient>>,
+  multi: ReturnType<Awaited<ReturnType<typeof getRedisClient>>["multi"]>,
+) {
+  const ids = await redis.zRange(LLM_LOG_INDEX_KEY, 0, -1);
   for (const id of ids) {
     multi.del(`${LLM_LOG_KEY_PREFIX}${id}`);
   }
   multi.del(LLM_LOG_INDEX_KEY);
-  await multi.exec();
   return ids.length;
 }

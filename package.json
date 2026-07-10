@@ -21,7 +21,8 @@
     "automation:self-test": "tsx scripts/automation-worker.ts --once --self-test",
     "migrate": "tsx scripts/migrate-records.ts",
     "tunnel": "cloudflared tunnel --url http://localhost:3000",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test \"src/lib/*.test.ts\""
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.2",
@@ -35,6 +36,7 @@
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "redis": "^6.0.1",
+    "sharp": "^0.34.5",
     "turndown": "^7.2.4",
     "zod": "^4.2.1"
   },

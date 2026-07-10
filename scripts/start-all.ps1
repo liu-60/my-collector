@@ -61,6 +61,111 @@ function Test-PortOpen {
   return $null -ne $connection
 }
 
+function Test-EdgeDebugCdp {
+  param([int]$TargetPort)
+  try {
+    $version = Invoke-RestMethod -Uri "http://127.0.0.1:$TargetPort/json/version" -TimeoutSec 5
+    return $null -ne $version.webSocketDebuggerUrl
+  } catch {
+    return $false
+  }
+}
+
+function Resolve-ProfilePathCandidates {
+  param([string]$ProfileDir)
+  $candidates = New-Object System.Collections.Generic.List[string]
+  if (-not $ProfileDir) {
+    return $candidates
+  }
+
+  $candidates.Add($ProfileDir)
+  try {
+    $resolved = (Resolve-Path -LiteralPath $ProfileDir -ErrorAction Stop).Path
+    if (-not $candidates.Contains($resolved)) {
+      $candidates.Add($resolved)
+    }
+  } catch {}
+
+  $current = $ProfileDir
+  while ($current) {
+    $item = Get-Item -LiteralPath $current -ErrorAction SilentlyContinue
+    if ($item -and $item.LinkType -and $item.Target) {
+      $targetRoot = @($item.Target)[0]
+      if ($targetRoot -and $ProfileDir.StartsWith($item.FullName, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $suffix = $ProfileDir.Substring($item.FullName.Length).TrimStart('\')
+        $targetProfile = if ($suffix) { Join-Path $targetRoot $suffix } else { $targetRoot }
+        if (-not $candidates.Contains($targetProfile)) {
+          $candidates.Add($targetProfile)
+        }
+      }
+    }
+    $parent = Split-Path -Parent $current
+    if (-not $parent -or $parent -eq $current) {
+      break
+    }
+    $current = $parent
+  }
+
+  return $candidates
+}
+
+function Test-UserDataDirArgument {
+  param(
+    [string]$CommandLine,
+    [string[]]$ProfileDirs
+  )
+  if (-not $CommandLine) {
+    return $false
+  }
+  foreach ($profile in $ProfileDirs) {
+    $escapedProfile = [regex]::Escape($profile)
+    $pattern = "(?i)(?:^|\s)--user-data-dir=(?:`"$escapedProfile`"|$escapedProfile)(?=$|\s)"
+    if ($CommandLine -match $pattern) {
+      return $true
+    }
+  }
+  return $false
+}
+
+function Test-ManagedEdgeDebugProcess {
+  param([string]$ProfileDir)
+  $profileDirs = Resolve-ProfilePathCandidates -ProfileDir $ProfileDir
+  if ($profileDirs.Count -eq 0) {
+    return $false
+  }
+  $process = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object {
+      $_.Name -match '^msedge(\.exe)?$' -and
+      $_.CommandLine -and
+      $_.CommandLine -match '--remote-debugging-port=9222' -and
+      $_.CommandLine -notmatch '(?:^|\s)--type=' -and
+      (Test-UserDataDirArgument -CommandLine $_.CommandLine -ProfileDirs $profileDirs)
+    } |
+    Select-Object -First 1
+  return $null -ne $process
+}
+
+function Stop-ManagedEdgeDebugProcess {
+  param([string]$ProfileDir)
+  $profileDirs = Resolve-ProfilePathCandidates -ProfileDir $ProfileDir
+  if ($profileDirs.Count -eq 0) {
+    return
+  }
+  $processes = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object {
+      $_.Name -match '^msedge(\.exe)?$' -and
+      $_.CommandLine -and
+      $_.CommandLine -match '--remote-debugging-port=9222' -and
+      $_.CommandLine -notmatch '(?:^|\s)--type=' -and
+      (Test-UserDataDirArgument -CommandLine $_.CommandLine -ProfileDirs $profileDirs)
+    }
+
+  foreach ($process in $processes) {
+    Stop-ProcessTree -ProcessId ([int]$process.ProcessId)
+    Write-Host "stopped edge-debug profile holder (pid $($process.ProcessId))"
+  }
+}
+
 function Wait-PortOpen {
   param(
     [int]$TargetPort,
@@ -75,6 +180,22 @@ function Wait-PortOpen {
     Start-Sleep -Milliseconds 500
   }
   throw "$Name did not start listening on port $TargetPort within ${TimeoutSeconds}s."
+}
+
+function Wait-PortClosed {
+  param(
+    [int]$TargetPort,
+    [string]$Name,
+    [int]$TimeoutSeconds = 15
+  )
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  while ((Get-Date) -lt $deadline) {
+    if (-not (Test-PortOpen $TargetPort)) {
+      return
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  throw "$Name did not release port $TargetPort within ${TimeoutSeconds}s."
 }
 
 function Resolve-RedisServerPath {
@@ -264,14 +385,12 @@ if (-not (Test-PortOpen $RedisPort)) {
 if (-not $NoEdge) {
   $edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
   if (Test-Path $edge) {
-    if ($RestartEdge) {
-      Stop-PidFile "edge-debug" "msedge\.exe.*--remote-debugging-port=9222"
-      Stop-MatchingCommandLine "edge-debug" "msedge\.exe.*--remote-debugging-port=9222.*ltool-edge-profile"
-    }
     $edgeArgs = @(
       "--remote-debugging-port=9222",
       "--no-first-run"
     )
+    $edgeProfileDir = ""
+    $edgeExtensionDir = ""
     if ($ResolvedContentFactoryDir) {
       $edgeProfileDir = Join-Path $ResolvedContentFactoryDir ".playwright\ltool-edge-profile"
       $edgeExtensionDir = Join-Path $ResolvedContentFactoryDir "Ltool\extension"
@@ -282,19 +401,37 @@ if (-not $NoEdge) {
         $edgeArgs += "--load-extension=$edgeExtensionDir"
       }
     }
+    if ($RestartEdge) {
+      Stop-PidFile "edge-debug" "msedge\.exe.*--remote-debugging-port=9222"
+      Stop-ManagedEdgeDebugProcess -ProfileDir $edgeProfileDir
+    }
     $edgeArgs += @(
       "https://mp.toutiao.com/",
       "https://baijiahao.baidu.com/",
       "https://mp.weixin.qq.com/"
     )
+    $shouldStartEdge = $false
     if (-not (Test-PortOpen 9222)) {
+      $shouldStartEdge = $true
+    } elseif ((Test-EdgeDebugCdp -TargetPort 9222) -and ((-not $edgeProfileDir) -or (Test-ManagedEdgeDebugProcess -ProfileDir $edgeProfileDir))) {
+      Write-Host "edge debug port 9222 is already listening with a usable Ltool CDP endpoint"
+    } elseif ($edgeProfileDir -and (Test-ManagedEdgeDebugProcess -ProfileDir $edgeProfileDir)) {
+      Write-Warning "edge debug port 9222 is held by a stale Ltool Edge process; restarting it."
+      Stop-ManagedEdgeDebugProcess -ProfileDir $edgeProfileDir
+      Wait-PortClosed -TargetPort 9222 -Name "edge debug"
+      $shouldStartEdge = $true
+    } else {
+      throw "edge debug port 9222 is occupied, but it is not a usable Ltool Edge CDP endpoint. Stop the occupying process or rerun after freeing port 9222."
+    }
+    if ($shouldStartEdge) {
       $edgeProcess = Start-Process -FilePath $edge -ArgumentList $edgeArgs -WindowStyle Hidden -PassThru
       Save-PidFile -Name "edge-debug" -ProcessId $edgeProcess.Id
       Wait-PortOpen -TargetPort 9222 -Name "edge debug" -TimeoutSeconds 30
+      if (-not (Test-EdgeDebugCdp -TargetPort 9222)) {
+        throw "edge debug started on port 9222, but /json/version is not reachable."
+      }
       Write-Host "started edge remote debugging on 9222 (pid $($edgeProcess.Id))"
       if ($edgeProfileDir) { Write-Host "edge profile: $edgeProfileDir" }
-    } else {
-      Write-Host "edge debug port 9222 is already listening"
     }
     if ($ResolvedContentFactoryDir) {
       Save-LtoolLoginState -TargetDir $ResolvedContentFactoryDir

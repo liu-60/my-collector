@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { acquireDataLock, maintainDataLock, releaseDataLock } from "./automation-lock";
 import { detectSource } from "./source";
 import { collectorItemSchema, type CollectorItem } from "./types";
 
@@ -38,6 +39,23 @@ export async function saveCollectorItems(
   if (items.length === 0) {
     return [];
   }
+
+  const dataLockToken = await acquireDataLock(redis);
+  if (!dataLockToken) throw new Error("Collector data is being maintained; retry item ingestion.");
+  const stopDataHeartbeat = maintainDataLock(redis, dataLockToken);
+
+  try {
+    return await saveCollectorItemsWithLock(redis, items);
+  } finally {
+    stopDataHeartbeat();
+    await releaseDataLock(redis, dataLockToken);
+  }
+}
+
+async function saveCollectorItemsWithLock(
+  redis: Awaited<ReturnType<typeof import("./redis").getRedisClient>>,
+  items: CollectorItem[],
+) {
 
   const numberedItems = await assignNextNumbers(redis, items);
   const multi = redis.multi();
@@ -94,6 +112,29 @@ export async function deleteCollectorItem(
   await redis.del(`${ITEM_KEY_PREFIX}${id}`);
   await redis.zRem(INDEX_KEY, id);
   await redis.zRem(SEQUENCE_INDEX_KEY, id);
+}
+
+export async function clearCollectorItems(
+  redis: Awaited<ReturnType<typeof import("./redis").getRedisClient>>,
+) {
+  const multi = redis.multi();
+  const count = await queueClearCollectorItems(redis, multi);
+  await multi.exec();
+  return count;
+}
+
+export async function queueClearCollectorItems(
+  redis: Awaited<ReturnType<typeof import("./redis").getRedisClient>>,
+  multi: ReturnType<Awaited<ReturnType<typeof import("./redis").getRedisClient>>["multi"]>,
+) {
+  const ids = await redis.zRange(INDEX_KEY, 0, -1);
+  for (const id of ids) {
+    multi.del(`${ITEM_KEY_PREFIX}${id}`);
+  }
+  multi.del(INDEX_KEY);
+  multi.del(SEQUENCE_INDEX_KEY);
+  multi.del(SEQUENCE_KEY);
+  return ids.length;
 }
 
 export async function nextProcessableItem(

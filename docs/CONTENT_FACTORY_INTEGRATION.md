@@ -96,7 +96,7 @@ npm --prefix content-factory run collector:publish -- --dir C:\Users\Administrat
 
 - 头条：需要达到 `submitted` 或 `success-or-review`
 - 百家号：需要达到 `submitted`、`scheduled` 或 `success-or-review`
-- 微信公众号：出现发布二维码并截图成功即 `qr-ready`，不等待扫码确认
+- 微信公众号：二维码截图为 `qr-ready` 中间事件并立即回传 Telegram；浏览器继续保持打开，扫码/管理员确认后达到 `confirmed` 才成功，等待时间约 30 分钟
 
 微信二维码截图会通过 Telegram bot 回传到原消息所在 chat。
 

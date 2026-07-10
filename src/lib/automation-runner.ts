@@ -1,10 +1,12 @@
-import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import sharp from "sharp";
 import { captureUrlToOld } from "./content";
+import { acquireAutomationLock, maintainAutomationLock, releaseAutomationLock } from "./automation-lock";
 import { getAppConfig } from "./app-config";
-import { copyLargestImageToCover, findImagesRecursively } from "./cover-image";
+import { clearManagedCoverFiles, copyLargestImageToCover, findImagesRecursively } from "./cover-image";
 import { generateImageToDir } from "./image-generation";
 import { createCollectorItem, getCollectorItem, nextProcessableItem, saveCollectorItems, updateCollectorItem } from "./items";
 import { generateArticleWithDeepSeek } from "./llm";
@@ -16,8 +18,6 @@ import { getRedisClient } from "./redis";
 import { clearCurrentAutomationTask, setCurrentAutomationTask } from "./task-status";
 import { saveTaskLog } from "./task-logs";
 
-const AUTOMATION_LOCK_KEY = "collector:automation:lock";
-
 export async function drainAutomationQueue() {
   const redis = await getRedisClient();
   const lockToken = await acquireAutomationLock(redis);
@@ -26,6 +26,7 @@ export async function drainAutomationQueue() {
     console.log("Automation drain skipped: worker already running.");
     return;
   }
+  const stopLockHeartbeat = maintainAutomationLock(redis, lockToken);
 
   try {
     while (await processNextAutomationItem()) {
@@ -34,6 +35,7 @@ export async function drainAutomationQueue() {
 
     await clearCurrentAutomationTask();
   } finally {
+    stopLockHeartbeat();
     await releaseAutomationLock(redis, lockToken);
   }
 }
@@ -46,17 +48,39 @@ export async function processOneAutomationItem() {
     console.log("Automation once skipped: worker already running.");
     return;
   }
+  const stopLockHeartbeat = maintainAutomationLock(redis, lockToken);
 
   try {
     await processNextAutomationItem();
   } finally {
+    stopLockHeartbeat();
     await releaseAutomationLock(redis, lockToken);
   }
 }
 
 export async function runAutomationSelfTest() {
-  const item = await createSelfTestItem();
-  await processAutomationItem(item.id, { writeSelfTestImage: true });
+  const redis = await getRedisClient();
+  const lockToken = await acquireAutomationLock(redis);
+  if (!lockToken) throw new Error("Automation self-test skipped because another task owns the worker lock.");
+  const stopLockHeartbeat = maintainAutomationLock(redis, lockToken);
+  let fixture: Awaited<ReturnType<typeof startSelfTestFixture>> | null = null;
+  try {
+    fixture = await startSelfTestFixture();
+    const item = await createSelfTestItem(fixture.url);
+    await processAutomationItem(item.id, { forceCollectedCover: true, skipAutoPublish: true });
+    const completed = await getCollectorItem(await getRedisClient(), item.id);
+    if (completed?.status !== "pending_publish" || !/collected-cover\.(?:png|jpe?g|webp|gif)$/i.test(completed.generatedImagePath)) {
+      throw new Error(`Self-test did not reach pending_publish with a collected cover: ${completed?.status || "missing"}`);
+    }
+    const cover = await fs.stat(completed.generatedImagePath);
+    if (cover.size !== fixture.largestImageSize) {
+      throw new Error(`Self-test selected the wrong captured image: expected ${fixture.largestImageSize} bytes, received ${cover.size}`);
+    }
+  } finally {
+    if (fixture) await fixture.close();
+    stopLockHeartbeat();
+    await releaseAutomationLock(redis, lockToken);
+  }
 }
 
 async function processNextAutomationItem() {
@@ -71,7 +95,10 @@ async function processNextAutomationItem() {
   return true;
 }
 
-async function processAutomationItem(itemId: string, options: { writeSelfTestImage?: boolean } = {}) {
+async function processAutomationItem(
+  itemId: string,
+  options: { forceCollectedCover?: boolean; skipAutoPublish?: boolean } = {},
+) {
   const redis = await getRedisClient();
   const item = await getCollectorItem(redis, itemId);
 
@@ -107,15 +134,14 @@ async function processAutomationItem(itemId: string, options: { writeSelfTestIma
     });
     await logItemStep(item.id, item.number, "article-llm", "success", generated.markdownPath);
 
-    const generatedImagePath = options.writeSelfTestImage
-      ? await writeRandomPng(path.join(itemNewDir, "self-test-cover.png"))
-      : await generateImageWithCollectedFallback({
-          prompt: generated.imagePrompt,
-          outputDir: itemNewDir,
-          oldDir: itemOldDir,
-          itemId: item.id,
-          itemNumber: item.number,
-        });
+    const generatedImagePath = await generateImageWithCollectedFallback({
+      prompt: generated.imagePrompt,
+      outputDir: itemNewDir,
+      oldDir: itemOldDir,
+      itemId: item.id,
+      itemNumber: item.number,
+      generateImage: options.forceCollectedCover ? async () => "" : generateImageToDir,
+    });
 
     let updated = await getCollectorItem(redis, item.id);
 
@@ -145,9 +171,9 @@ async function processAutomationItem(itemId: string, options: { writeSelfTestIma
     await updateCollectorItem(redis, updated);
 
     const appConfig = await getAppConfig();
-    if (readyToPublish && appConfig.autoPublishEnabled && !options.writeSelfTestImage) {
+    if (readyToPublish && appConfig.autoPublishEnabled && !options.skipAutoPublish) {
       console.log(`Publishing #${item.number}: ${appConfig.publishPlatforms.join(",")}`);
-      await publishCollectorItem(item.id);
+      await publishCollectorItem(item.id, { waitForLockMs: 45 * 60 * 1000 });
       const published = await getCollectorItem(redis, item.id);
       await clearCurrentAutomationTask(`Published #${item.number}`);
       await logItemStep(item.id, item.number, "automation", "success", `Published #${item.number}`);
@@ -187,11 +213,13 @@ async function generateImageWithCollectedFallback(input: {
   oldDir: string;
   itemId: string;
   itemNumber: number;
+  generateImage?: typeof generateImageToDir;
 }) {
+  await clearManagedCoverFiles(input.outputDir);
   await logItemStep(input.itemId, input.itemNumber, "image-generation", "started", "Generating cover image");
 
   try {
-    const generatedImagePath = await generateImageToDir(input.prompt, input.outputDir);
+    const generatedImagePath = await (input.generateImage || generateImageToDir)(input.prompt, input.outputDir);
     if (!generatedImagePath) {
       await logItemStep(
         input.itemId,
@@ -258,19 +286,10 @@ async function copyLargestOldImage(itemOldDir: string, outputDir: string) {
   return copyLargestImageToCover(oldImages, outputDir);
 }
 
-async function createSelfTestItem() {
-  const testDir = path.join(process.cwd(), ".self-test");
-  await fs.mkdir(testDir, { recursive: true });
-  const htmlPath = path.join(testDir, "source.html");
-  await fs.writeFile(
-    htmlPath,
-    `<!doctype html><html><head><title>Collector self test</title></head><body><article><h1>Collector self test</h1><p>This local page verifies the capture, LLM, image, and queue orchestration path.</p><p>The worker should process it through the same item state machine used by real Telegram links.</p></article></body></html>`,
-    "utf8",
-  );
-
+async function createSelfTestItem(url: string) {
   const redis = await getRedisClient();
   const item = createCollectorItem({
-    url: pathToFileURL(htmlPath).toString(),
+    url,
     telegramMessageId: 0,
     telegramChatId: 0,
   });
@@ -284,19 +303,39 @@ async function createSelfTestItem() {
   return saved;
 }
 
-async function writeRandomPng(outputPath: string) {
-  const color = Buffer.from([
-    Math.floor(Math.random() * 255),
-    Math.floor(Math.random() * 255),
-    Math.floor(Math.random() * 255),
-  ]);
-  const png = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYAAAAAMAAWgmWQ0AAAAASUVORK5CYII=",
-    "base64",
-  );
-  color.copy(png, 41);
-  await fs.writeFile(outputPath, png);
-  return outputPath;
+async function startSelfTestFixture() {
+  const smallImage = await sharp({
+    create: { width: 8, height: 8, channels: 3, background: { r: 20, g: 80, b: 140 } },
+  }).jpeg().toBuffer();
+  const largeImage = await sharp({
+    create: { width: 256, height: 256, channels: 4, background: { r: 180, g: 40, b: 90, alpha: 1 } },
+  }).png().toBuffer();
+  const server = createServer((request, response) => {
+    if (request.url === "/small.jpg") {
+      response.writeHead(200, { "content-type": "image/jpeg" });
+      response.end(smallImage);
+      return;
+    }
+    if (request.url === "/large.png") {
+      response.writeHead(200, { "content-type": "image/png" });
+      response.end(largeImage);
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    response.end(`<!doctype html><html><head><title>Collector self test</title></head><body><article><h1>Collector self test</h1><p>This page verifies capture, rewrite, collected-cover selection, and queue orchestration.</p><img src="/small.jpg"><img src="/large.png"></article></body></html>`);
+  });
+  await new Promise<void>((resolvePromise, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolvePromise());
+  });
+  const address = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${address.port}/article`,
+    largestImageSize: largeImage.length,
+    close: () => new Promise<void>((resolvePromise, reject) => {
+      server.close((error) => error ? reject(error) : resolvePromise());
+    }),
+  };
 }
 
 async function logItemStep(
@@ -307,29 +346,4 @@ async function logItemStep(
   message: string,
 ) {
   await saveTaskLog({ itemId, itemNumber, step, status, message });
-}
-
-async function acquireAutomationLock(redis: Awaited<ReturnType<typeof getRedisClient>>) {
-  const lockToken = crypto.randomUUID();
-  const result = await redis.set(AUTOMATION_LOCK_KEY, lockToken, {
-    NX: true,
-    PX: 30 * 60 * 1000,
-  });
-
-  return result === "OK" ? lockToken : null;
-}
-
-async function releaseAutomationLock(redis: Awaited<ReturnType<typeof getRedisClient>>, lockToken: string) {
-  await redis.eval(
-    `
-if redis.call("GET", KEYS[1]) == ARGV[1] then
-  return redis.call("DEL", KEYS[1])
-end
-return 0
-`,
-    {
-      keys: [AUTOMATION_LOCK_KEY],
-      arguments: [lockToken],
-    },
-  );
 }

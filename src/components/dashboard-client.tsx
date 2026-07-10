@@ -9,7 +9,6 @@ import {
   EyeOutlined,
   FileTextOutlined,
   LinkOutlined,
-  PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
   ThunderboltOutlined,
@@ -49,6 +48,23 @@ type SystemStatus = {
     label: string;
     status: "ok" | "warning" | "failed";
     message: string;
+  }>;
+};
+
+type PlatformPublishPlan = {
+  canonicalTitle: string;
+  registryVerifiedAt: string;
+  platforms: Array<{
+    platform: string;
+    displayName: string;
+    title: string;
+    titleLength: number;
+    titleSpec: {
+      minChars: number;
+      maxChars: number;
+      recommendedMaxChars: number;
+      confidence: string;
+    };
   }>;
 };
 
@@ -94,6 +110,7 @@ export function DashboardClient() {
   const [outputItem, setOutputItem] = useState<CollectorItem | null>(null);
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [systemLoading, setSystemLoading] = useState(false);
+  const [publishPlan, setPublishPlan] = useState<{ item: CollectorItem; plan: PlatformPublishPlan } | null>(null);
 
   async function loadData() {
     const response = await fetch("/api/items?limit=1000", { cache: "no-store" });
@@ -179,19 +196,25 @@ export function DashboardClient() {
     });
   }
 
-  async function clearPublishedItems() {
+  async function clearTestData() {
+    const previewResponse = await fetch("/api/items/cleanup?dryRun=1", { method: "DELETE" });
+    const preview = await previewResponse.json().catch(() => ({}));
+    if (!previewResponse.ok) {
+      message.error(preview.error || "清理范围检查失败");
+      return;
+    }
     modal.confirm({
-      title: "清空已发布数据？",
-      content: "会删除所有已发布记录以及对应编号文件夹，但不会回收编号。",
-      okText: "清空",
+      title: "清空全部测试数据？",
+      content: `将删除 ${preview.itemCount || 0} 条记录、${preview.directoryCount || 0} 个编号目录，并清空任务与 LLM 日志。系统配置、提示词和平台登录态会保留。`,
+      okText: "确认清空",
       okButtonProps: { danger: true },
       cancelText: "取消",
       onOk: async () => {
-        const response = await fetch("/api/items/published", { method: "DELETE" });
+        const response = await fetch("/api/items/cleanup", { method: "DELETE" });
         const body = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(body.error || "清空失败");
-        message.success(`已清空 ${body.count || 0} 条已发布数据`);
-        await loadData();
+        message.success(`已清理 ${body.itemCount || 0} 条记录和 ${body.directoryCount || 0} 个目录`);
+        await Promise.all([loadData(), loadSystemStatus()]);
       },
     });
   }
@@ -207,8 +230,22 @@ export function DashboardClient() {
     await loadData();
   }
 
-  async function publishItem(item: CollectorItem) {
-    const response = await fetch(`/api/items/${item.id}/publish`, { method: "POST" });
+  async function openPublishPlan(item: CollectorItem) {
+    const response = await fetch(`/api/items/${item.id}/publish`, { cache: "no-store" });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      message.error(body.error || "发布计划检查失败");
+      return;
+    }
+    setPublishPlan({ item, plan: body as PlatformPublishPlan });
+  }
+
+  async function publishItem(item: CollectorItem, platformTitles: Record<string, string>) {
+    const response = await fetch(`/api/items/${item.id}/publish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ platformTitles }),
+    });
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
       message.error(body.error || "发布失败");
@@ -216,6 +253,7 @@ export function DashboardClient() {
       return;
     }
     message.success("发布完成");
+    setPublishPlan(null);
     await loadData();
   }
 
@@ -316,7 +354,7 @@ export function DashboardClient() {
           <Button size="small" onClick={() => generateImage(item)} disabled={!item.imagePrompt}>
             生图
           </Button>
-          <Button size="small" type="primary" onClick={() => publishItem(item)} disabled={!item.newDir}>
+          <Button size="small" type="primary" onClick={() => openPublishPlan(item)} disabled={!item.newDir}>
             发布
           </Button>
           <Button size="small" danger icon={<DeleteOutlined />} onClick={() => deleteItem(item)} />
@@ -335,11 +373,8 @@ export function DashboardClient() {
         <Space wrap>
           <Badge color="#27b36a" text={lastRefreshText ? `刷新于 ${lastRefreshText}` : "等待刷新"} />
           <Button icon={<ReloadOutlined />} onClick={() => loadData()} />
-          <Button danger icon={<ClearOutlined />} onClick={clearPublishedItems}>
-            清空已发布
-          </Button>
-          <Button type="primary" icon={<PlusOutlined />} disabled>
-            新建任务
+          <Button danger icon={<ClearOutlined />} onClick={clearTestData}>
+            清空测试数据
           </Button>
         </Space>
       </Flex>
@@ -395,7 +430,7 @@ export function DashboardClient() {
                 </Flex>
                 <Space wrap size={6} className="mobileActions">
                   <Button size="small" onClick={() => setOutputItem(item)}>输出源</Button>
-                  <Button size="small" type="primary" onClick={() => publishItem(item)} disabled={!item.newDir}>发布</Button>
+                  <Button size="small" type="primary" onClick={() => openPublishPlan(item)} disabled={!item.newDir}>发布</Button>
                 </Space>
               </Card>
             ))}
@@ -420,6 +455,11 @@ export function DashboardClient() {
         onClose={() => setOutputItem(null)}
         onCopy={copyText}
       />
+      <PublishPlanModal
+        value={publishPlan}
+        onCancel={() => setPublishPlan(null)}
+        onPublish={publishItem}
+      />
     </div>
   );
 }
@@ -439,27 +479,103 @@ function SystemStatusCard({
   const alertType = status?.status === "failed" ? "error" : status?.status === "warning" ? "warning" : "success";
   const description = visibleChecks.length
     ? visibleChecks.map((check) => `${check.label}: ${check.message}`).join("；")
-    : "Redis、content-factory、Edge、平台登录态等前置条件已满足。";
+    : "发布运行时、content-factory 和已启用平台登录态均已就绪。Edge 无需常开，发布时会自动启动。";
 
   return (
     <Card className="sectionCard">
       <Alert
         type={alertType}
         showIcon
-        message={status ? `启动前置条件：${status.status === "ok" ? "正常" : status.status === "warning" ? "有提醒" : "未满足"}` : "正在检查启动前置条件"}
-        description={description}
-        action={(
-          <Space wrap>
-            <Button size="small" icon={<ReloadOutlined />} onClick={() => onRefresh()} disabled={loading}>
-              重新检查
-            </Button>
-            <Button size="small" type="primary" loading={loading} onClick={() => onRestart()}>
-              重启并检查
-            </Button>
+        message={status ? `发布就绪检查：${status.status === "ok" ? "可以发布" : status.status === "warning" ? "可以发布，有提醒" : "需要处理"}` : "正在检查发布条件"}
+        description={(
+          <Space orientation="vertical" size={10} style={{ width: "100%" }}>
+            <Text>{description}</Text>
+            <Space wrap>
+              <Button size="small" icon={<ReloadOutlined />} onClick={() => onRefresh()} disabled={loading}>
+                重新检查
+              </Button>
+              <Button size="small" type="primary" loading={loading} onClick={() => onRestart()}>
+                打开登录窗口并检查
+              </Button>
+            </Space>
           </Space>
         )}
       />
     </Card>
+  );
+}
+
+function PublishPlanModal({
+  value,
+  onCancel,
+  onPublish,
+}: {
+  value: { item: CollectorItem; plan: PlatformPublishPlan } | null;
+  onCancel: () => void;
+  onPublish: (item: CollectorItem, titles: Record<string, string>) => Promise<void>;
+}) {
+  const [titles, setTitles] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setTitles(value
+      ? Object.fromEntries(value.plan.platforms.map((entry) => [entry.platform, entry.title]))
+      : {});
+  }, [value]);
+
+  const invalid = value?.plan.platforms.some((entry) => {
+    const length = Array.from((titles[entry.platform] || "").trim()).length;
+    return length < entry.titleSpec.minChars || length > entry.titleSpec.maxChars;
+  }) ?? false;
+
+  async function submit() {
+    if (!value || invalid) return;
+    setSubmitting(true);
+    try {
+      await onPublish(value.item, titles);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={value ? `${formatNumber(value.item.number)} 发布标题` : "发布标题"}
+      open={Boolean(value)}
+      onCancel={onCancel}
+      onOk={submit}
+      okText="确认发布"
+      cancelText="取消"
+      okButtonProps={{ disabled: invalid }}
+      confirmLoading={submitting}
+      width={680}
+    >
+      <Space orientation="vertical" size={16} style={{ width: "100%" }}>
+        {value?.plan.platforms.map((entry) => {
+          const title = titles[entry.platform] || "";
+          const length = Array.from(title.trim()).length;
+          const valid = length >= entry.titleSpec.minChars && length <= entry.titleSpec.maxChars;
+          return (
+            <div key={entry.platform}>
+              <Flex justify="space-between" align="center" gap={12}>
+                <Text strong>{entry.displayName}</Text>
+                <Text type={valid ? "secondary" : "danger"}>
+                  {length}/{entry.titleSpec.maxChars}
+                </Text>
+              </Flex>
+              <Input
+                value={title}
+                status={valid ? undefined : "error"}
+                onChange={(event) => setTitles((current) => ({
+                  ...current,
+                  [entry.platform]: event.target.value,
+                }))}
+              />
+            </div>
+          );
+        })}
+      </Space>
+    </Modal>
   );
 }
 

@@ -12,7 +12,7 @@ https://x.com/openai/status/2074704958419792299?s=52
 
 发布流程本身已经跑到 Ltool/Playwright 层：
 
-- 微信公众号：成功创建草稿，Playwright 打开编辑页并保存，发布二维码截图已生成，状态为 `qr-ready`。
+- 微信公众号：`qr-ready` 只表示二维码截图已生成并回传 Telegram；浏览器必须继续保持打开，扫码和管理员确认后达到 `confirmed` 才算发布成功。
 - 头条：Ltool bridge 和 Edge 扩展已启动，失败点是头条后台未登录。
 - 百家号：Ltool bridge 和 Edge 扩展已启动，失败点是百家号后台未登录。
 
@@ -92,7 +92,7 @@ node C:\Users\Administrator\Documents\content-factory\Ltool\scripts\collector-pu
 
 - 头条未登录时返回：`Not logged in. Opened login page: https://mp.toutiao.com/`
 - 百家号未登录时返回：`Baijiahao is not logged in`
-- 微信到二维码截图即算完成：`publishStatus: "qr-ready"`
+- 微信二维码截图是中间事件：`qr-ready -> telegram-notified -> wait-confirmation -> confirmed`。二维码回传后继续等待约 30 分钟。
 
 从 `my-collector` 父层验证错误聚合：
 
@@ -126,5 +126,5 @@ try {
 2. 如果日志出现 Node stack，优先检查父进程是否解析了 `COLLECTOR_PUBLISH_RESULT`。
 3. 如果出现 `EADDRINUSE`，检查 `collector-publish.js` 是否传入动态 `--port`。
 4. 如果平台日志是 `Not logged in`，先在 Edge/Ltool profile 里完成对应平台登录，再重跑发布。
-5. 微信只要求到二维码截图 `qr-ready`，不要把未扫码确认误判为失败。
+5. 微信的 `qr-ready` 不是完成态；二维码回传后保持浏览器打开并等待 `confirmed`，超时或页面关闭都应明确失败。
 6. 临时 `tsx` 验证脚本如果打开 Redis 连接，结束前必须 `await redis.quit()`，否则验证进程不会退出，容易被误判成发布卡住。

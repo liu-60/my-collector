@@ -51,14 +51,23 @@ export async function setCurrentAutomationTask(item: CollectorItem) {
 
 export async function clearCurrentAutomationTask(message = "当前没有正在处理的任务。") {
   const redis = await getRedisClient();
-  const status: AutomationTaskStatus = {
+  await redis.set(TASK_STATUS_KEY, JSON.stringify(createIdleStatus(message)));
+}
+
+export function queueClearCurrentAutomationTask(
+  multi: ReturnType<Awaited<ReturnType<typeof getRedisClient>>["multi"]>,
+  message = "当前没有正在处理的任务。",
+) {
+  multi.set(TASK_STATUS_KEY, JSON.stringify(createIdleStatus(message)));
+}
+
+function createIdleStatus(message: string): AutomationTaskStatus {
+  return {
     active: false,
     status: "idle",
     message,
     updatedAt: new Date().toISOString(),
   };
-
-  await redis.set(TASK_STATUS_KEY, JSON.stringify(status));
 }
 
 function idleStatus(): AutomationTaskStatus {
