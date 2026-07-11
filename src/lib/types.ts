@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { platformIdSchema } from "./platforms";
 
 export const itemStatusSchema = z.enum([
   "unprocessed",
@@ -21,6 +22,17 @@ export const publishResultSchema = z.object({
   publishedAt: z.string().datetime(),
 });
 
+const platformArtifactSchema = z.object({
+  dir: z.string(),
+  markdownPath: z.string().default(""),
+  imagePrompt: z.string().default(""),
+  coverImagePath: z.string().default(""),
+  title: z.string().default(""),
+  generationStatus: z.enum(["pending", "generated", "failed"]).default("pending"),
+  publishStatus: z.string().default("not_started"),
+  errorMessage: z.string().default(""),
+});
+
 export const collectorItemSchema = z.object({
   id: z.string(),
   number: z.number().int().positive().default(1),
@@ -35,6 +47,7 @@ export const collectorItemSchema = z.object({
   newMarkdownPath: z.string().default(""),
   imagePrompt: z.string().default(""),
   generatedImagePath: z.string().default(""),
+  platformArtifacts: z.partialRecord(platformIdSchema, platformArtifactSchema).default({}),
   publishUrl: z.string().default(""),
   publishPlatform: z.string().default(""),
   platformTitles: z.record(z.string(), z.string()).default({}),
@@ -48,4 +61,5 @@ export const collectorItemSchema = z.object({
 export type ItemStatus = z.infer<typeof itemStatusSchema>;
 export type PlatformSource = z.infer<typeof sourceSchema>;
 export type PublishResult = z.infer<typeof publishResultSchema>;
+export type PlatformArtifact = z.infer<typeof platformArtifactSchema>;
 export type CollectorItem = z.infer<typeof collectorItemSchema>;
