@@ -26,6 +26,11 @@ export type GeneratedArticle = {
   imagePrompt: string;
 };
 
+export type GeneratedPlatformTitles = {
+  shortTitle: string;
+  wechatTitle: string;
+};
+
 export async function generateArticleWithDeepSeek(input: {
   sourceMarkdown: string;
   prompt?: string;
@@ -70,7 +75,7 @@ export async function generateArticleWithDeepSeek(input: {
     repairPrompt: prompts.article_repair.content,
   });
   const markdown = parsed.markdown;
-  const title = limitTitle(extractTitle(markdown));
+  const title = normalizeTitle(extractTitle(markdown));
   const markdownPath = path.join(input.newDir, `${safeFileName(title)}.md`);
   await fs.writeFile(markdownPath, normalizeMarkdownTitle(markdown, title).trim() + "\n", "utf8");
 
@@ -205,9 +210,87 @@ function extractTitle(markdown: string) {
     .find(Boolean) || "untitled";
 }
 
-function limitTitle(title: string) {
-  const normalized = title.replace(/\s+/g, " ").trim() || "untitled";
-  return Array.from(normalized).slice(0, 25).join("");
+export async function generatePlatformTitles(input: {
+  articleTitle: string;
+  articleMarkdown: string;
+}) {
+  const config = await getAppConfig();
+  if (!config.llmApiKey) throw new Error("LLM API key is not configured.");
+  const apiBase = config.llmApiBaseUrl.replace(/\/$/, "");
+
+  return generatePlatformTitlesWithCompletion(input, async (messages, attempt) => {
+    const response = await callChatCompletion({
+      purpose: `平台标题生成-第${attempt}次`,
+      apiBase,
+      apiKey: config.llmApiKey,
+      model: config.llmModel,
+      temperature: 0.5,
+      messages,
+    });
+    return extractContent(response, "平台标题生成失败：模型没有返回内容。");
+  });
+}
+
+export async function generatePlatformTitlesWithCompletion(
+  input: { articleTitle: string; articleMarkdown: string },
+  complete: (messages: ChatMessage[], attempt: number) => Promise<string>,
+) {
+  let feedback = "";
+  let lastError = "";
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const content = await complete([
+        {
+          role: "system",
+          content: [
+            "你是中文内容平台标题编辑。只返回一个 JSON 对象，不要 Markdown 代码块或解释。",
+            '格式：{"shortTitle":"...","wechatTitle":"..."}',
+            "shortTitle 必须为 8-25 个 Unicode 字符，供头条号和百家号共同使用。",
+            "wechatTitle 必须为 26-35 个 Unicode 字符，供微信公众号使用。",
+            "两个标题必须忠于文章事实、语义完整、有吸引力，不得用截断、省略号或虚假夸张来凑字数。",
+            feedback ? `上一次输出不合规：${feedback}。请修正后重新生成。` : "",
+          ].filter(Boolean).join("\n"),
+        },
+        {
+          role: "user",
+          content: `原始标题：${input.articleTitle}\n\n文章内容：\n${input.articleMarkdown.slice(0, 5000)}`,
+        },
+      ], attempt);
+      return parsePlatformTitles(content);
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+      feedback = lastError;
+    }
+  }
+
+  throw new Error(`平台标题连续 3 次生成不合规：${lastError}`);
+}
+
+export function parsePlatformTitles(content: string): GeneratedPlatformTitles {
+  const json = content.match(/\{[\s\S]*\}/)?.[0];
+  if (!json) throw new Error("模型输出不是 JSON 对象");
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    throw new Error("模型输出 JSON 无法解析");
+  }
+  const object = value as Record<string, unknown>;
+  const shortTitle = normalizeTitle(String(object.shortTitle || ""));
+  const wechatTitle = normalizeTitle(String(object.wechatTitle || ""));
+  const shortLength = Array.from(shortTitle).length;
+  const wechatLength = Array.from(wechatTitle).length;
+  const errors = [
+    shortLength < 8 || shortLength > 25 ? `短标题应为 8-25 字，实际 ${shortLength} 字` : "",
+    wechatLength < 26 || wechatLength > 35 ? `微信标题应为 26-35 字，实际 ${wechatLength} 字` : "",
+  ].filter(Boolean);
+  if (errors.length) throw new Error(errors.join("；"));
+  return { shortTitle, wechatTitle };
+}
+
+function normalizeTitle(title: string) {
+  return title.replace(/\s+/g, " ").trim() || "untitled";
 }
 
 function normalizeMarkdownTitle(markdown: string, title: string) {

@@ -37,3 +37,21 @@ test("largest captured image replaces stale managed covers", async () => {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("cover extension follows the decoded image format", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-cover-format-"));
+  const outputDir = path.join(root, "new");
+  try {
+    const disguisedPng = path.join(root, "largest.jpg");
+    await fs.writeFile(disguisedPng, await sharp({
+      create: { width: 32, height: 32, channels: 4, background: { r: 20, g: 30, b: 40, alpha: 1 } },
+    }).png().toBuffer());
+
+    const cover = await copyLargestImageToCover([disguisedPng], outputDir);
+
+    assert.equal(path.basename(cover), "collected-cover.png");
+    assert.equal((await sharp(cover).metadata()).format, "png");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

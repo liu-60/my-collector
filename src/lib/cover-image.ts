@@ -6,7 +6,7 @@ const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
 
 export async function findImagesRecursively(rootDir: string) {
   const results: string[] = [];
-  await walk(rootDir, results).catch(() => undefined);
+  await walk(rootDir, results);
   return results;
 }
 
@@ -18,11 +18,15 @@ export async function copyLargestImageToCover(imagePaths: string[], outputDir: s
   const candidates = (await Promise.all(imagePaths.map(async (imagePath) => {
     const stat = await fs.stat(imagePath).catch(() => null);
     if (!stat?.isFile()) return null;
-    const metadata = await sharp(imagePath).metadata().catch(() => null);
-    return metadata?.format && metadata.width && metadata.height
-      ? { imagePath, size: stat.size }
+    const metadata = await sharp(imagePath, { failOn: "warning" }).metadata().catch(() => null);
+    const extension = imageExtension(metadata?.format);
+    const decoded = extension
+      ? await sharp(imagePath, { failOn: "warning" }).stats().then(() => true).catch(() => false)
+      : false;
+    return decoded && metadata?.width && metadata.height
+      ? { imagePath, size: stat.size, extension }
       : null;
-  }))).filter((item): item is { imagePath: string; size: number } => Boolean(item));
+  }))).filter((item): item is { imagePath: string; size: number; extension: string } => Boolean(item));
 
   if (!candidates.length) {
     throw new Error("无图片可用：old 目录图片文件不可读取。");
@@ -30,9 +34,17 @@ export async function copyLargestImageToCover(imagePaths: string[], outputDir: s
 
   await fs.mkdir(outputDir, { recursive: true });
   const largest = candidates.sort((left, right) => right.size - left.size)[0];
-  const outputPath = path.join(outputDir, `collected-cover${path.extname(largest.imagePath) || ".jpg"}`);
+  const outputPath = path.join(outputDir, `collected-cover${largest.extension}`);
   await fs.copyFile(largest.imagePath, outputPath);
   return outputPath;
+}
+
+function imageExtension(format: string | undefined) {
+  if (format === "jpeg") return ".jpg";
+  if (format === "png") return ".png";
+  if (format === "webp") return ".webp";
+  if (format === "gif") return ".gif";
+  return "";
 }
 
 export async function clearManagedCoverFiles(outputDir: string) {

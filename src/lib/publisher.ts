@@ -17,25 +17,42 @@ type PublishResult = {
   error?: string;
 };
 
-type SuccessfulPublishResult = PublishResult & {
+export type SuccessfulPublishResult = PublishResult & {
   success: true;
   postUrl: string;
   platform: string;
 };
 
-export type PublishLifecycleEvent = {
-  type: "wechat-qr-ready";
-  platform: "wechat";
-  qrScreenshot: string;
-  validForMinutes: number;
-  expiresAt: string;
-  postUrl?: string;
+export type PublishLifecycleEvent =
+  | {
+      type: "wechat-qr-ready";
+      platform: "wechat";
+      qrScreenshot: string;
+      validForMinutes: number;
+      expiresAt: string;
+      postUrl?: string;
+    }
+  | {
+      type: "platform-submit-started";
+      platform: string;
+    };
+
+export type PublishAttemptInfo = {
+  platform: string;
+  attempt: number;
+  maxAttempts: number;
+  status: "started" | "failed" | "retrying" | "success";
+  retryable?: boolean;
+  reason?: string;
 };
 
 type PublishOptions = {
   dryRun?: boolean;
   platforms?: string[];
   onEvent?: (event: PublishLifecycleEvent) => void | Promise<void>;
+  onAttempt?: (info: PublishAttemptInfo) => void | Promise<void>;
+  onPlatformSuccess?: (result: SuccessfulPublishResult) => void | Promise<void>;
+  maxAttempts?: number;
 };
 
 export class PublishSequenceError extends Error {
@@ -51,7 +68,7 @@ export class PublishSequenceError extends Error {
 }
 
 class ContentFactoryPublishError extends Error {
-  constructor(message: string, readonly details = "") {
+  constructor(message: string, readonly details = "", readonly submissionStarted = false) {
     super(message);
     this.name = "ContentFactoryPublishError";
   }
@@ -61,6 +78,78 @@ export async function publishWithContentFactoryPlatform(
   dir: string,
   platform: string,
   options: PublishOptions = {},
+): Promise<SuccessfulPublishResult> {
+  const maxAttempts = options.dryRun ? 1 : Math.max(1, options.maxAttempts ?? 3);
+  return executePublishAttempts({
+    platform,
+    maxAttempts,
+    onAttempt: options.onAttempt,
+    run: () => publishWithContentFactoryPlatformOnce(dir, platform, options),
+  });
+}
+
+export async function executePublishAttempts<T>(input: {
+  platform: string;
+  maxAttempts?: number;
+  onAttempt?: (info: PublishAttemptInfo) => void | Promise<void>;
+  run: (attempt: number) => Promise<T>;
+  retryDelaysMs?: number[];
+}) {
+  const maxAttempts = Math.max(1, input.maxAttempts ?? 3);
+  const failures: string[] = [];
+  const failureDetails: string[] = [];
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    await emitPublishAttempt(input.onAttempt, { platform: input.platform, attempt, maxAttempts, status: "started" });
+    try {
+      const result = await input.run(attempt);
+      await emitPublishAttempt(input.onAttempt, { platform: input.platform, attempt, maxAttempts, status: "success" });
+      return result;
+    } catch (error) {
+      const publishError = toContentFactoryPublishError(error);
+      const decision = classifyPublishRetry(publishError);
+      failures.push(`attempt ${attempt}: ${publishError.message}`);
+      if (publishError.details) {
+        failureDetails.push(`attempt ${attempt}:\n${publishError.details}`);
+      }
+      await emitPublishAttempt(input.onAttempt, {
+        platform: input.platform,
+        attempt,
+        maxAttempts,
+        status: attempt < maxAttempts && decision.retryable ? "retrying" : "failed",
+        retryable: decision.retryable,
+        reason: `${decision.reason}: ${publishError.message}`,
+      });
+      if (!decision.retryable || attempt >= maxAttempts) {
+        throw new ContentFactoryPublishError(
+          `${publishError.message}\nPublish attempts: ${failures.join(" | ")}\nRetry decision: ${decision.reason}`,
+          failureDetails.join("\n\n"),
+          publishError.submissionStarted,
+        );
+      }
+      const delays = input.retryDelaysMs || [2_000, 5_000];
+      await delay(delays[Math.min(attempt - 1, delays.length - 1)] || 0);
+    }
+  }
+
+  throw new ContentFactoryPublishError(`Publishing ${input.platform} exhausted all attempts.`);
+}
+
+async function emitPublishAttempt(
+  onAttempt: ((info: PublishAttemptInfo) => void | Promise<void>) | undefined,
+  info: PublishAttemptInfo,
+) {
+  try {
+    await onAttempt?.(info);
+  } catch {
+    // Attempt telemetry must never block an external publish.
+  }
+}
+
+async function publishWithContentFactoryPlatformOnce(
+  dir: string,
+  platform: string,
+  options: PublishOptions,
 ): Promise<SuccessfulPublishResult> {
   const config = await getAppConfig();
   const args = [
@@ -81,12 +170,29 @@ export async function publishWithContentFactoryPlatform(
     await releaseManagedEdgeDebugPort(config.contentFactoryDir);
   }
   const processTimeoutMs = isWechatPlatform(platform) ? 42 * 60 * 1000 : 300_000;
-  const { stdout, stderr } = await runContentFactory(
-    args,
-    config.contentFactoryDir,
-    processTimeoutMs,
-    options.onEvent,
-  );
+  let submissionStarted = false;
+  let stdout: string;
+  let stderr: string;
+  try {
+    ({ stdout, stderr } = await runContentFactory(
+      args,
+      config.contentFactoryDir,
+      processTimeoutMs,
+      async (event) => {
+        if (event.type === "platform-submit-started" || event.type === "wechat-qr-ready") {
+          submissionStarted = true;
+        }
+        await options.onEvent?.(event);
+      },
+    ));
+  } catch (error) {
+    const publishError = toContentFactoryPublishError(error);
+    throw new ContentFactoryPublishError(
+      publishError.message,
+      publishError.details,
+      submissionStarted || publishError.submissionStarted,
+    );
+  }
 
   const result = parseCollectorPublishResult(stdout);
 
@@ -98,14 +204,45 @@ export async function publishWithContentFactoryPlatform(
   }
 
   if (!result.success) {
-    throw new Error(result.error || "content-factory publish failed.");
+    throw new ContentFactoryPublishError(result.error || "content-factory publish failed.", formatProcessDetails(stdout, stderr), submissionStarted);
   }
 
   if (!result.postUrl) {
-    throw new Error("content-factory publish result did not include postUrl.");
+    throw new ContentFactoryPublishError("content-factory publish result did not include postUrl.", formatProcessDetails(stdout, stderr), submissionStarted);
   }
 
   return { ...result, platform: result.platform || platform } as SuccessfulPublishResult;
+}
+
+export function classifyPublishRetry(error: { message: string; details?: string; submissionStarted?: boolean }) {
+  const combined = `${error.message}\n${error.details || ""}`;
+  if (error.submissionStarted) {
+    return { retryable: false, reason: "已进入不可逆发布阶段，禁止自动重试以避免重复发文" };
+  }
+  if (/not logged in|login is missing|is not logged in|未登录|登录态|login page/i.test(combined)) {
+    return { retryable: false, reason: "平台登录态缺失，需要用户登录" };
+  }
+  if (/title length|标题.*(?:长度|字)|no cover|no image|无图片|封面.*(?:缺失|不可用)|unsupported platform|specification not found/i.test(combined)) {
+    return { retryable: false, reason: "发布前内容约束未满足，应先修复标题或封面" };
+  }
+  if (/not confirmed|QR may have expired|二维码.*(?:超时|失效)/i.test(combined)) {
+    return { retryable: false, reason: "微信二维码已进入人工确认阶段，禁止自动创建重复二维码" };
+  }
+  return { retryable: true, reason: "不可逆提交前的 Playwright/浏览器异常，可安全补偿" };
+}
+
+function toContentFactoryPublishError(error: unknown) {
+  if (error instanceof ContentFactoryPublishError) return error;
+  const candidate = error as { message?: string; details?: string; submissionStarted?: boolean };
+  return new ContentFactoryPublishError(
+    candidate?.message || String(error),
+    candidate?.details || "",
+    Boolean(candidate?.submissionStarted),
+  );
+}
+
+function delay(ms: number) {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
 
 export async function publishWithContentFactory(
@@ -119,7 +256,17 @@ export async function publishWithContentFactory(
 
   for (const platform of platforms) {
     try {
-      results.push(await publishWithContentFactoryPlatform(dir, platform, options));
+      const result = await publishWithContentFactoryPlatform(dir, platform, options);
+      results.push(result);
+      try {
+        await options.onPlatformSuccess?.(result);
+      } catch (error) {
+        failures.push({
+          platform,
+          message: `平台已发布，但本地成功检查点写入失败：${error instanceof Error ? error.message : String(error)}`,
+        });
+        break;
+      }
     } catch (error) {
       failures.push({
         platform,
@@ -189,7 +336,7 @@ function runContentFactory(
       for (const line of lines) {
         const event = parsePublishLifecycleEvent(line);
         if (event) {
-          armTimeout((event.validForMinutes + 2) * 60 * 1000);
+          if (event.type === "wechat-qr-ready") armTimeout((event.validForMinutes + 2) * 60 * 1000);
           if (onEvent) pendingEvents.push(Promise.resolve(onEvent(event)));
         }
       }
@@ -247,7 +394,9 @@ export function parsePublishLifecycleEvent(line: string): PublishLifecycleEvent 
   if (!trimmed.startsWith(prefix)) return null;
   try {
     const value = JSON.parse(trimmed.slice(prefix.length)) as PublishLifecycleEvent;
-    return value?.type === "wechat-qr-ready" && value.qrScreenshot ? value : null;
+    if (value?.type === "wechat-qr-ready" && value.qrScreenshot) return value;
+    if (value?.type === "platform-submit-started" && value.platform) return value;
+    return null;
   } catch {
     return null;
   }

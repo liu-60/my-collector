@@ -1,8 +1,20 @@
 import { getAppConfig } from "./app-config";
 import { acquirePublishLock, maintainPublishLock, releasePublishLock } from "./automation-lock";
 import { getCollectorItem, updateCollectorItem } from "./items";
-import { PublishSequenceError, publishWithContentFactory, type PublishLifecycleEvent } from "./publisher";
+import {
+  PublishSequenceError,
+  publishWithContentFactory,
+  type PublishAttemptInfo,
+  type PublishLifecycleEvent,
+  type SuccessfulPublishResult,
+} from "./publisher";
 import { buildPlatformPublishPlan, writePlatformPublishManifest } from "./platform-publishing";
+import {
+  formatPublishFailureNotification,
+  recordPublishFailureKnowledge,
+  type PublishFailureKnowledge,
+} from "./publish-failure-knowledge";
+import { ensurePublishTitles } from "./publish-title-repair";
 import { getRedisClient } from "./redis";
 import { saveTaskLog } from "./task-logs";
 import { sendTelegramMessage, sendTelegramPhoto } from "./telegram";
@@ -16,12 +28,14 @@ type CollectorPublishOptions = {
 
 export async function getCollectorItemPublishPlan(itemId: string, overrides: Record<string, string> = {}) {
   const redis = await getRedisClient();
-  const item = await getCollectorItem(redis, itemId);
+  let item = await getCollectorItem(redis, itemId);
   if (!item) throw new Error("not found");
   const config = await getAppConfig();
   const completed = new Set(item.publishResults.map((result) => result.platform));
   const pending = config.publishPlatforms.filter((platform) => !completed.has(platform));
-  return buildPlatformPublishPlan(item, pending, config.contentFactoryDir, overrides);
+  const prepared = await preparePublishTitles(redis, item, pending, overrides, false);
+  item = prepared.item;
+  return buildPlatformPublishPlan(item, pending, config.contentFactoryDir, prepared.overrides);
 }
 
 export async function publishCollectorItem(
@@ -62,11 +76,13 @@ async function publishCollectorItemWithLock(
   const existingResults = options.dryRun ? [] : item.publishResults;
   const existingPlatforms = new Set(existingResults.map((result) => result.platform));
   const platformsToPublish = config.publishPlatforms.filter((platform) => !existingPlatforms.has(platform));
+  const prepared = await preparePublishTitles(redis, item, platformsToPublish, options.platformTitles);
+  item = prepared.item;
   const { plan, manifestPath } = await writePlatformPublishManifest(
     item,
     platformsToPublish,
     config.contentFactoryDir,
-    options.platformTitles,
+    prepared.overrides,
   );
   item = {
     ...item,
@@ -81,7 +97,7 @@ async function publishCollectorItemWithLock(
   const qrNotifiedPlatforms = new Set<string>();
 
   try {
-    await saveTaskLog({
+    await safeSaveTaskLog({
       itemId: item.id,
       itemNumber: item.number,
       step: "publish",
@@ -94,8 +110,17 @@ async function publishCollectorItemWithLock(
           ...options,
           platforms: platformsToPublish,
           onEvent: async (event) => {
-            if (await notifyTelegramPublishEvent(publishItemSnapshot, event)) qrNotifiedPlatforms.add(event.platform);
+            if (event.type === "wechat-qr-ready" && await notifyTelegramPublishEvent(publishItemSnapshot, event)) {
+              qrNotifiedPlatforms.add(event.platform);
+            }
           },
+          onAttempt: async (info) => savePublishAttemptLog(publishItemSnapshot, info),
+          onPlatformSuccess: async (result) => persistPlatformSuccess(
+            redis,
+            publishItemSnapshot.id,
+            config.publishPlatforms,
+            result,
+          ),
         })
       : [];
     item = await getCollectorItem(redis, itemId);
@@ -125,7 +150,7 @@ async function publishCollectorItemWithLock(
     };
 
     await updateCollectorItem(redis, updated);
-    await saveTaskLog({
+    await safeSaveTaskLog({
       itemId: updated.id,
       itemNumber: updated.number,
       step: "publish",
@@ -173,7 +198,7 @@ async function publishCollectorItemWithLock(
         publishResults: completedResults,
         errorMessage: error instanceof Error ? error.message : "publish failed",
       });
-      await saveTaskLog({
+      await safeSaveTaskLog({
         itemId: item.id,
         itemNumber: item.number,
         step: "publish",
@@ -181,16 +206,27 @@ async function publishCollectorItemWithLock(
         message: error instanceof Error ? error.message : "publish failed",
       });
       if (error instanceof PublishSequenceError) {
+        const failureKnowledge: PublishFailureKnowledge[] = [];
         for (const failure of error.failedResults) {
-          await saveTaskLog({
+          const knowledge = await recordPublishFailureKnowledge(failure);
+          failureKnowledge.push(knowledge);
+          await safeSaveTaskLog({
             itemId: item.id,
             itemNumber: item.number,
             step: `publish:${failure.platform}`,
             status: "failed",
             message: failure.message,
-            details: failure.details,
+            details: `${failure.details || ""}\n\nKnowledge ${knowledge.fingerprint}: ${knowledge.resolutionHint}`.trim(),
+          });
+          await safeSaveTaskLog({
+            itemId: item.id,
+            itemNumber: item.number,
+            step: `publish-knowledge:${failure.platform}`,
+            status: "info",
+            message: `${knowledge.fingerprint} occurrences=${knowledge.occurrences}; ${knowledge.resolutionHint}`,
           });
         }
+        await notifyTelegramPublishFailure(item, failureKnowledge);
       }
       if (completedResults.length) {
         await notifyTelegramPublishResults(
@@ -206,6 +242,110 @@ async function publishCollectorItemWithLock(
 
     throw error;
   }
+}
+
+async function persistPlatformSuccess(
+  redis: Awaited<ReturnType<typeof getRedisClient>>,
+  itemId: string,
+  platformOrder: string[],
+  result: SuccessfulPublishResult,
+) {
+  const latest = await getCollectorItem(redis, itemId);
+  if (!latest) throw new Error(`发布成功后记录不存在：${itemId}`);
+  const publishedAt = new Date().toISOString();
+  const publishResults = mergePublishResults(latest.publishResults, [{
+    platform: result.platform,
+    title: result.title || "",
+    postUrl: result.postUrl,
+    publishStatus: result.publishStatus || "",
+    qrScreenshot: result.qrScreenshot || "",
+    publishedAt,
+  }], platformOrder);
+  await updateCollectorItem(redis, {
+    ...latest,
+    status: "publishing",
+    publishUrl: publishResults[0]?.postUrl || latest.publishUrl,
+    publishPlatform: publishResults.map((entry) => entry.platform).join(","),
+    publishResults,
+    errorMessage: "",
+  });
+  await safeSaveTaskLog({
+    itemId: latest.id,
+    itemNumber: latest.number,
+    step: `publish:${result.platform}:checkpoint`,
+    status: "success",
+    message: `平台成功结果已持久化：${result.postUrl}`,
+  });
+}
+
+async function notifyTelegramPublishFailure(item: CollectorItem, entries: PublishFailureKnowledge[]) {
+  if (!item.telegramChatId || entries.length === 0) return;
+  try {
+    await sendTelegramMessage(item.telegramChatId, formatPublishFailureNotification(item.number, entries));
+    await safeSaveTaskLog({
+      itemId: item.id,
+      itemNumber: item.number,
+      step: "telegram-callback",
+      status: "success",
+      message: `已发送发布失败和补偿结果：${entries.map((entry) => entry.platform).join(",")}`,
+    });
+  } catch (error) {
+    await safeSaveTaskLog({
+      itemId: item.id,
+      itemNumber: item.number,
+      step: "telegram-callback",
+      status: "failed",
+      message: error instanceof Error ? error.message : "Telegram 发布失败通知发送失败",
+    }).catch(() => undefined);
+  }
+}
+
+async function preparePublishTitles(
+  redis: Awaited<ReturnType<typeof getRedisClient>>,
+  item: CollectorItem,
+  platforms: string[],
+  overrides: Record<string, string> = {},
+  persist = true,
+) {
+  try {
+    const prepared = await ensurePublishTitles({ item, platforms, overrides });
+    if (prepared.repaired && persist) {
+      await updateCollectorItem(redis, prepared.item);
+      await safeSaveTaskLog({
+        itemId: item.id,
+        itemNumber: item.number,
+        step: "title-llm:repair",
+        status: "success",
+        message: `发布前已自动修复平台标题：${platforms.join(",")}`,
+      });
+    }
+    return prepared;
+  } catch (error) {
+    await safeSaveTaskLog({
+      itemId: item.id,
+      itemNumber: item.number,
+      step: "title-llm:repair",
+      status: "failed",
+      message: error instanceof Error ? error.message : "平台标题自动修复失败",
+    });
+    throw error;
+  }
+}
+
+async function savePublishAttemptLog(item: CollectorItem, info: PublishAttemptInfo) {
+  await safeSaveTaskLog({
+    itemId: item.id,
+    itemNumber: item.number,
+    step: `publish:${info.platform}:attempt-${info.attempt}`,
+    status: info.status === "started"
+      ? "started"
+      : info.status === "success"
+        ? "success"
+        : info.status === "retrying"
+          ? "info"
+          : "failed",
+    message: `Attempt ${info.attempt}/${info.maxAttempts} ${info.status}${info.reason ? `: ${info.reason}` : ""}`,
+  });
 }
 
 async function waitForPublishLock(
@@ -252,7 +392,7 @@ async function notifyTelegramPublishResults(
         await sendTelegramPhoto(chatId, result.qrScreenshot, `#${itemNumber} 微信发布二维码（发布已确认）`);
       }
     }
-    await saveTaskLog({
+    await safeSaveTaskLog({
       itemId,
       itemNumber,
       step: "telegram-callback",
@@ -260,7 +400,7 @@ async function notifyTelegramPublishResults(
       message: `Sent publish callback for #${itemNumber}`,
     });
   } catch (error) {
-    await saveTaskLog({
+    await safeSaveTaskLog({
       itemId,
       itemNumber,
       step: "telegram-callback",
@@ -273,7 +413,7 @@ async function notifyTelegramPublishResults(
 
 async function notifyTelegramPublishEvent(
   item: CollectorItem,
-  event: PublishLifecycleEvent,
+  event: Extract<PublishLifecycleEvent, { type: "wechat-qr-ready" }>,
 ) {
   if (!item.telegramChatId) return false;
   try {
@@ -282,7 +422,7 @@ async function notifyTelegramPublishEvent(
       event.qrScreenshot,
       `#${item.number} 微信发布二维码。请在约 ${event.validForMinutes} 分钟内扫码并完成管理员确认；系统会保持浏览器打开并等待确认结果。`,
     );
-    await saveTaskLog({
+    await safeSaveTaskLog({
       itemId: item.id,
       itemNumber: item.number,
       step: "publish:wechat-qr",
@@ -291,7 +431,7 @@ async function notifyTelegramPublishEvent(
     });
     return true;
   } catch (error) {
-    await saveTaskLog({
+    await safeSaveTaskLog({
       itemId: item.id,
       itemNumber: item.number,
       step: "publish:wechat-qr",
@@ -322,4 +462,8 @@ function mergePublishResults(
     return (leftIndex === -1 ? Number.MAX_SAFE_INTEGER : leftIndex)
       - (rightIndex === -1 ? Number.MAX_SAFE_INTEGER : rightIndex);
   });
+}
+
+async function safeSaveTaskLog(input: Parameters<typeof saveTaskLog>[0]) {
+  await saveTaskLog(input).catch(() => undefined);
 }

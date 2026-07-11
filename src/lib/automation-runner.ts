@@ -9,7 +9,7 @@ import { getAppConfig } from "./app-config";
 import { clearManagedCoverFiles, copyLargestImageToCover, findImagesRecursively } from "./cover-image";
 import { generateImageToDir } from "./image-generation";
 import { createCollectorItem, getCollectorItem, nextProcessableItem, saveCollectorItems, updateCollectorItem } from "./items";
-import { generateArticleWithDeepSeek } from "./llm";
+import { generateArticleWithDeepSeek, generatePlatformTitles } from "./llm";
 import { newDir, oldDir } from "./paths";
 import { publishCollectorItem } from "./publish-service";
 import { hasPublishReadyAssets } from "./publication";
@@ -67,15 +67,44 @@ export async function runAutomationSelfTest() {
   try {
     fixture = await startSelfTestFixture();
     const item = await createSelfTestItem(fixture.url);
-    await processAutomationItem(item.id, { forceCollectedCover: true, skipAutoPublish: true });
+    let publishTriggered = false;
+    await processAutomationItem(item.id, {
+      forceCollectedCover: true,
+      publisher: async (publishedItemId) => {
+        if (publishedItemId !== item.id) throw new Error(`Self-test published the wrong item: ${publishedItemId}`);
+        publishTriggered = true;
+      },
+    });
     const completed = await getCollectorItem(await getRedisClient(), item.id);
     if (completed?.status !== "pending_publish" || !/collected-cover\.(?:png|jpe?g|webp|gif)$/i.test(completed.generatedImagePath)) {
       throw new Error(`Self-test did not reach pending_publish with a collected cover: ${completed?.status || "missing"}`);
+    }
+    if (!publishTriggered) {
+      throw new Error("Self-test did not trigger the automatic publish handoff. Check AUTO_PUBLISH_ENABLED.");
+    }
+    const shortTitleLength = Array.from(completed.platformTitles.toutiao || "").length;
+    const baijiahaoTitleLength = Array.from(completed.platformTitles.baijiahao || "").length;
+    const wechatTitleLength = Array.from(completed.platformTitles.wechat || "").length;
+    if (
+      completed.platformTitles.toutiao !== completed.platformTitles.baijiahao
+      || shortTitleLength < 8
+      || shortTitleLength > 25
+      || baijiahaoTitleLength < 8
+      || baijiahaoTitleLength > 25
+      || wechatTitleLength < 26
+      || wechatTitleLength > 35
+    ) {
+      throw new Error(
+        `Self-test generated invalid platform titles: toutiao=${shortTitleLength}, baijiahao=${baijiahaoTitleLength}, wechat=${wechatTitleLength}`,
+      );
     }
     const cover = await fs.stat(completed.generatedImagePath);
     if (cover.size !== fixture.largestImageSize) {
       throw new Error(`Self-test selected the wrong captured image: expected ${fixture.largestImageSize} bytes, received ${cover.size}`);
     }
+    console.log(
+      `Self-test passed #${completed.number}: collected-cover=${cover.size} bytes; titles=${shortTitleLength}/${wechatTitleLength}; auto-publish=triggered`,
+    );
   } finally {
     if (fixture) await fixture.close();
     stopLockHeartbeat();
@@ -97,7 +126,11 @@ async function processNextAutomationItem() {
 
 async function processAutomationItem(
   itemId: string,
-  options: { forceCollectedCover?: boolean; skipAutoPublish?: boolean } = {},
+  options: {
+    forceCollectedCover?: boolean;
+    skipAutoPublish?: boolean;
+    publisher?: (itemId: string, options: { waitForLockMs: number }) => Promise<unknown>;
+  } = {},
 ) {
   const redis = await getRedisClient();
   const item = await getCollectorItem(redis, itemId);
@@ -134,6 +167,20 @@ async function processAutomationItem(
     });
     await logItemStep(item.id, item.number, "article-llm", "success", generated.markdownPath);
 
+    let updated = await getCollectorItem(redis, item.id);
+    if (!updated) throw new Error(`Record no longer exists: ${item.id}`);
+    updated = {
+      ...updated,
+      artifactUrl: path.dirname(itemNewDir),
+      oldDir: itemOldDir,
+      newDir: itemNewDir,
+      oldMarkdownPath: captured.markdownPath,
+      newMarkdownPath: generated.markdownPath,
+      imagePrompt: generated.imagePrompt,
+      errorMessage: "",
+    };
+    await updateCollectorItem(redis, updated);
+
     const generatedImagePath = await generateImageWithCollectedFallback({
       prompt: generated.imagePrompt,
       outputDir: itemNewDir,
@@ -142,9 +189,25 @@ async function processAutomationItem(
       itemNumber: item.number,
       generateImage: options.forceCollectedCover ? async () => "" : generateImageToDir,
     });
+    updated = await getCollectorItem(redis, item.id);
+    if (!updated) throw new Error(`Record no longer exists: ${item.id}`);
+    updated = { ...updated, generatedImagePath };
+    await updateCollectorItem(redis, updated);
 
-    let updated = await getCollectorItem(redis, item.id);
+    await logItemStep(item.id, item.number, "title-llm", "started", "Generating platform-specific titles");
+    const platformTitles = await generatePlatformTitles({
+      articleTitle: generated.title,
+      articleMarkdown: generated.markdown,
+    });
+    await logItemStep(
+      item.id,
+      item.number,
+      "title-llm",
+      "success",
+      `短标题(${Array.from(platformTitles.shortTitle).length})=${platformTitles.shortTitle}; 微信标题(${Array.from(platformTitles.wechatTitle).length})=${platformTitles.wechatTitle}`,
+    );
 
+    updated = await getCollectorItem(redis, item.id);
     if (!updated) {
       throw new Error(`Record no longer exists: ${item.id}`);
     }
@@ -159,6 +222,12 @@ async function processAutomationItem(
       newMarkdownPath: generated.markdownPath,
       imagePrompt: generated.imagePrompt,
       generatedImagePath,
+      platformTitles: {
+        ...updated.platformTitles,
+        toutiao: platformTitles.shortTitle,
+        baijiahao: platformTitles.shortTitle,
+        wechat: platformTitles.wechatTitle,
+      },
       errorMessage: "",
     };
 
@@ -173,7 +242,7 @@ async function processAutomationItem(
     const appConfig = await getAppConfig();
     if (readyToPublish && appConfig.autoPublishEnabled && !options.skipAutoPublish) {
       console.log(`Publishing #${item.number}: ${appConfig.publishPlatforms.join(",")}`);
-      await publishCollectorItem(item.id, { waitForLockMs: 45 * 60 * 1000 });
+      await (options.publisher || publishCollectorItem)(item.id, { waitForLockMs: 45 * 60 * 1000 });
       const published = await getCollectorItem(redis, item.id);
       await clearCurrentAutomationTask(`Published #${item.number}`);
       await logItemStep(item.id, item.number, "automation", "success", `Published #${item.number}`);
