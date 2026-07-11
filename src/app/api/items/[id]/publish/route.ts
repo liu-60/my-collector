@@ -5,11 +5,7 @@ import { getCollectorItemPublishPlan, PublishConflictError, publishCollectorItem
 export const runtime = "nodejs";
 
 const publishBodySchema = z.object({
-  platformTitles: z.object({
-    toutiao: z.string().optional(),
-    baijiahao: z.string().optional(),
-    wechat: z.string().optional(),
-  }).strict().optional(),
+  platformTitles: z.record(z.string(), z.string()).optional(),
 });
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -48,7 +44,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       ? 409
       : message === "not found"
         ? 404
-        : message === "newDir is missing"
+        : message === "发布产物缺失"
           ? 400
           : 500;
     return NextResponse.json({ error: message }, { status });
