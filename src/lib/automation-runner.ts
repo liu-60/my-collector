@@ -13,7 +13,6 @@ import { generateArticleWithDeepSeek, generatePlatformTitles } from "./llm";
 import { newDir, oldDir } from "./paths";
 import { publishCollectorItem } from "./publish-service";
 import { hasPublishReadyAssets } from "./publication";
-import { getPrompt } from "./prompt";
 import { getRedisClient } from "./redis";
 import { clearCurrentAutomationTask, setCurrentAutomationTask } from "./task-status";
 import { saveTaskLog } from "./task-logs";
@@ -158,12 +157,11 @@ async function processAutomationItem(
       `Captured markdown and ${captured.imagePaths.length} image(s)`,
     );
 
-    const prompt = await getPrompt();
     await logItemStep(item.id, item.number, "article-llm", "started", "Generating article markdown");
     const generated = await generateArticleWithDeepSeek({
       sourceMarkdown: captured.markdown,
-      prompt,
-      newDir: itemNewDir,
+      platform: "wechat",
+      outputDir: itemNewDir,
     });
     await logItemStep(item.id, item.number, "article-llm", "success", generated.markdownPath);
 

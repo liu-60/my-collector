@@ -1,4 +1,6 @@
+import { z } from "zod";
 import { getRedisClient } from "./redis";
+import { platformIdSchema, type PlatformId } from "./platforms";
 
 export type PromptKey = "article_main" | "article_format" | "article_repair";
 
@@ -10,17 +12,35 @@ export type PromptTemplate = {
   updatedAt?: string;
 };
 
+// Kept for the existing prompt editor until it moves to the platform library.
 export type PromptLibrary = Record<PromptKey, PromptTemplate>;
 
-const PROMPT_LIBRARY_KEY = "collector:prompt-library:v1";
+export const platformPromptSetSchema = z.object({
+  article_main: z.string(),
+  article_format: z.string(),
+  article_repair: z.string(),
+  polishLevel: z.number().finite().min(0).max(1),
+}).strict();
+
+export const platformPromptLibrarySchema = z.object({
+  wechat: platformPromptSetSchema,
+  toutiao: platformPromptSetSchema,
+  baijiahao: platformPromptSetSchema,
+  xiaohongshu: platformPromptSetSchema,
+  bilibili: platformPromptSetSchema,
+  x: platformPromptSetSchema,
+}).strict();
+
+export type PlatformPromptSet = z.infer<typeof platformPromptSetSchema>;
+export type PlatformPromptLibrary = z.infer<typeof platformPromptLibrarySchema>;
+
+const PLATFORM_PROMPT_LIBRARY_KEY = "collector:platform-prompt-library:v1";
+const LEGACY_PROMPT_LIBRARY_KEY = "collector:prompt-library:v1";
 export const PROMPT_KEY = "collector:prompt";
 
-export const DEFAULT_PROMPTS: PromptLibrary = {
-  article_main: {
-    key: "article_main",
-    name: "文章生成主提示词",
-    description: "用于把采集到的 Markdown 改写成公众号文章的主要角色、立场、结构和风格要求。",
-    content: `基于参考内容
+export const DEFAULT_PLATFORM_PROMPTS: PlatformPromptLibrary = {
+  wechat: {
+    article_main: `基于参考内容
 你是一名中文公众号科技评论作者，请围绕文章主题写一篇 1200-1400 字左右的公众号文章。
 
 要求如下：
@@ -36,12 +56,7 @@ export const DEFAULT_PROMPTS: PromptLibrary = {
    - 最后落到中国 AI 自主能力、工具链、模型生态和开发者信任体系建设。
 6. 输出格式：Markdown。
 7. 不要输出写作说明，只输出文章正文。`,
-  },
-  article_format: {
-    key: "article_format",
-    name: "文章输出格式约束",
-    description: "追加到主提示词后，强制模型输出文章正文和封面提示词标签。",
-    content: `额外输出约束：
+    article_format: `微信公众号输出约束：
 1. 必须用以下标签包裹输出：
 <ARTICLE>
 Markdown 正文
@@ -49,14 +64,9 @@ Markdown 正文
 <IMAGE_PROMPT>
 50 字以内中文封面生成提示词
 </IMAGE_PROMPT>
-2. <ARTICLE> 内只放文章 Markdown 正文。
+2. <ARTICLE> 内只放带标题、导语、小标题和结语的文章正文。
 3. <IMAGE_PROMPT> 内只放图片提示词。`,
-  },
-  article_repair: {
-    key: "article_repair",
-    name: "模型输出格式修复提示词",
-    description: "当模型第一次输出缺少标签时，用于把原始输出整理成严格标签格式。",
-    content: `你只负责把输入内容整理为严格格式，不要改写文章，不要解释。
+    article_repair: `你只负责修复微信公众号文章的输出格式，不要改写文章，不要解释。
 必须输出：
 <ARTICLE>
 Markdown 正文
@@ -64,62 +74,140 @@ Markdown 正文
 <IMAGE_PROMPT>
 50 字以内中文封面生成提示词
 </IMAGE_PROMPT>`,
+    polishLevel: 0.7,
+  },
+  toutiao: {
+    article_main: `你是头条号中文信息流作者。根据参考内容写一篇事实清楚、节奏紧凑的中文资讯评论文章。
+开头直接给出最有新闻价值的信息，再补充背景、影响和判断；用通俗小标题帮助移动端阅读。忠于来源，不虚构数据、引语或事件。只输出 Markdown 正文。`,
+    article_format: `头条号输出约束：
+<ARTICLE> 内输出适合信息流阅读的标题、正文与小标题；<IMAGE_PROMPT> 内输出 50 字以内的中文信息流封面提示词。两个标签必须成对闭合，不要输出标签外文字。`,
+    article_repair: `仅修复头条号草稿的标签结构，保留原文事实与措辞。严格返回闭合的 <ARTICLE>Markdown 正文</ARTICLE> 和 <IMAGE_PROMPT>中文封面提示词</IMAGE_PROMPT>。`,
+    polishLevel: 0.65,
+  },
+  baijiahao: {
+    article_main: `你是百家号中文信息流编辑。围绕参考材料写一篇脉络完整、信息密度高的中文文章，先概括事件，再解释原因、相关方和实际影响。
+表达客观清晰，可给出有依据的分析，但不得夸大标题、编造来源或补写未知事实。使用 Markdown，只输出正文。`,
+    article_format: `百家号输出约束：
+把完整的信息流文章放入 <ARTICLE> 与 </ARTICLE>，把 50 字以内、主体明确的中文封面提示词放入 <IMAGE_PROMPT> 与 </IMAGE_PROMPT>。标签外不得有解释。`,
+    article_repair: `你是百家号格式校对器，只整理标签，不润色内容。输出且仅输出 <ARTICLE>Markdown 正文</ARTICLE> 与 <IMAGE_PROMPT>中文封面提示词</IMAGE_PROMPT>。`,
+    polishLevel: 0.55,
+  },
+  xiaohongshu: {
+    article_main: `你是小红书生活方式笔记作者。把参考内容改写成真实、有体验感、便于收藏的中文笔记，用自然口语分享重点、感受与可执行建议。
+结构短而清楚，适量使用 emoji，结尾给出贴合内容的话题标签；不得伪造亲历、效果或数据。只输出 Markdown 笔记。`,
+    article_format: `小红书输出约束：
+<ARTICLE> 内放生活化标题、分段笔记和结尾话题标签；<IMAGE_PROMPT> 内放 50 字以内、适合竖版生活方式封面的中文提示词。不要在标签外输出内容。`,
+    article_repair: `仅修复小红书笔记的包装标签，不改写正文、emoji 或话题标签。严格输出 <ARTICLE>笔记正文</ARTICLE> 和 <IMAGE_PROMPT>竖版封面提示词</IMAGE_PROMPT>。`,
+    polishLevel: 0.8,
+  },
+  bilibili: {
+    article_main: `你是哔哩哔哩视频社区专栏作者。根据参考内容写一篇面向年轻技术爱好者的中文专栏，开场点题，用清晰分段解释背景、原理、争议和你的判断。
+语气友好、有社区交流感，复杂概念要讲明白，但不玩梗过度，也不编造事实。使用 Markdown，只输出专栏正文。`,
+    article_format: `哔哩哔哩专栏输出约束：
+将带标题和分节的社区专栏放入 <ARTICLE> 标签；将 50 字以内、适合视频社区专栏头图的中文提示词放入 <IMAGE_PROMPT> 标签。标签必须闭合，外部不加说明。`,
+    article_repair: `只校正哔哩哔哩专栏的 ARTICLE 与 IMAGE_PROMPT 标签，正文原样保留。仅返回 <ARTICLE>Markdown 专栏</ARTICLE> 和 <IMAGE_PROMPT>专栏头图提示词</IMAGE_PROMPT>。`,
+    polishLevel: 0.7,
+  },
+  x: {
+    article_main: `你是 X 平台中文内容编辑。把参考材料压缩成精炼短帖；内容较多时写成编号线程，每帖只表达一个要点，首帖先给核心事实或判断。
+语言直接、克制、有信息量，保留必要出处和不确定性，不制造冲突、不虚构事实。只输出 Markdown 短帖或线程。`,
+    article_format: `X 平台输出约束：
+把短帖或编号线程放入 <ARTICLE> 标签，每帖保持精炼；把 50 字以内的配图提示词放入 <IMAGE_PROMPT> 标签。只输出这两个闭合标签。`,
+    article_repair: `仅修复 X 短帖或线程的标签，不扩写、不改写。严格返回 <ARTICLE>短帖或编号线程</ARTICLE> 与 <IMAGE_PROMPT>配图提示词</IMAGE_PROMPT>。`,
+    polishLevel: 0.35,
   },
 };
 
-export async function getPromptLibrary(): Promise<PromptLibrary> {
-  const redis = await getRedisClient();
-  const savedLibrary = await redis.get(PROMPT_LIBRARY_KEY);
-  const legacyPrompt = await redis.get(PROMPT_KEY);
-  const parsed = savedLibrary ? JSON.parse(savedLibrary) as Partial<PromptLibrary> : {};
-  const library = mergePromptLibrary(parsed);
+export const DEFAULT_PROMPTS: PromptLibrary = {
+  article_main: {
+    key: "article_main",
+    name: "文章生成主提示词",
+    description: "用于把采集到的 Markdown 改写成微信公众号文章。",
+    content: DEFAULT_PLATFORM_PROMPTS.wechat.article_main,
+  },
+  article_format: {
+    key: "article_format",
+    name: "文章输出格式约束",
+    description: "强制模型输出文章正文和封面提示词标签。",
+    content: DEFAULT_PLATFORM_PROMPTS.wechat.article_format,
+  },
+  article_repair: {
+    key: "article_repair",
+    name: "模型输出格式修复提示词",
+    description: "模型第一次输出缺少标签时整理为严格格式。",
+    content: DEFAULT_PLATFORM_PROMPTS.wechat.article_repair,
+  },
+};
 
-  if (legacyPrompt && !savedLibrary) {
-    library.article_main = {
-      ...library.article_main,
-      content: legacyPrompt,
-    };
+export function composeArticleSystemPrompt(prompt: PlatformPromptSet) {
+  return [
+    prompt.article_main,
+    prompt.article_format,
+    `润色程度：${prompt.polishLevel}。0 表示尽量保持原文；1 表示可在事实范围内加入鲜明判断；不得虚构。`,
+  ].join("\n\n");
+}
+
+export async function getPromptLibrary(): Promise<PlatformPromptLibrary> {
+  const redis = await getRedisClient();
+  const savedLibrary = await redis.get(PLATFORM_PROMPT_LIBRARY_KEY);
+
+  if (savedLibrary) {
+    return platformPromptLibrarySchema.parse(JSON.parse(savedLibrary));
+  }
+
+  const library = platformPromptLibrarySchema.parse(DEFAULT_PLATFORM_PROMPTS);
+  const legacyLibrary = await redis.get(LEGACY_PROMPT_LIBRARY_KEY);
+  const legacyPrompt = await redis.get(PROMPT_KEY);
+
+  if (legacyLibrary) {
+    migrateLegacyLibrary(library.wechat, JSON.parse(legacyLibrary));
+  }
+
+  if (legacyPrompt) {
+    library.wechat.article_main = legacyPrompt;
   }
 
   return library;
 }
 
-export async function setPromptLibrary(input: Partial<Record<PromptKey, string>>) {
-  const current = await getPromptLibrary();
-  const updatedAt = new Date().toISOString();
-  const next = { ...current };
+export async function getPlatformPrompt(platform: PlatformId): Promise<PlatformPromptSet> {
+  const platformId = platformIdSchema.parse(platform);
+  return (await getPromptLibrary())[platformId];
+}
 
-  for (const key of Object.keys(input) as PromptKey[]) {
-    const content = input[key];
-
-    if (typeof content === "string") {
-      next[key] = {
-        ...next[key],
-        content,
-        updatedAt,
-      };
-    }
-  }
-
+export async function setPlatformPromptLibrary(input: unknown) {
+  const library = platformPromptLibrarySchema.parse(input);
   const redis = await getRedisClient();
-  await redis.set(PROMPT_LIBRARY_KEY, JSON.stringify(next));
-  await redis.set(PROMPT_KEY, next.article_main.content);
-  return next;
+  await redis.set(PLATFORM_PROMPT_LIBRARY_KEY, JSON.stringify(library));
+  return library;
 }
 
 export async function getPrompt() {
-  return (await getPromptLibrary()).article_main.content;
+  return (await getPlatformPrompt("wechat")).article_main;
 }
 
 export async function setPrompt(prompt: string) {
-  const library = await setPromptLibrary({ article_main: prompt });
-  return library.article_main.content;
+  const library = await getPromptLibrary();
+  library.wechat.article_main = prompt;
+  await setPlatformPromptLibrary(library);
+
+  const redis = await getRedisClient();
+  await redis.set(PROMPT_KEY, prompt);
+  return prompt;
 }
 
-function mergePromptLibrary(saved: Partial<PromptLibrary>): PromptLibrary {
-  return {
-    article_main: { ...DEFAULT_PROMPTS.article_main, ...saved.article_main },
-    article_format: { ...DEFAULT_PROMPTS.article_format, ...saved.article_format },
-    article_repair: { ...DEFAULT_PROMPTS.article_repair, ...saved.article_repair },
-  };
+function migrateLegacyLibrary(target: PlatformPromptSet, legacyLibrary: unknown) {
+  if (!legacyLibrary || typeof legacyLibrary !== "object") return;
+  const legacy = legacyLibrary as Partial<Record<PromptKey, unknown>>;
+
+  for (const key of ["article_main", "article_format", "article_repair"] as PromptKey[]) {
+    const value = legacy[key];
+    const content = typeof value === "string"
+      ? value
+      : value && typeof value === "object" && typeof (value as { content?: unknown }).content === "string"
+        ? (value as { content: string }).content
+        : undefined;
+
+    if (content !== undefined) target[key] = content;
+  }
 }

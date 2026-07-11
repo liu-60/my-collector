@@ -3,7 +3,8 @@ import path from "node:path";
 import { getAppConfig } from "./app-config";
 import { saveLlmLog } from "./llm-logs";
 import { safeFileName } from "./paths";
-import { getPromptLibrary } from "./prompt";
+import type { PlatformId } from "./platforms";
+import { composeArticleSystemPrompt, getPlatformPrompt } from "./prompt";
 import { systemPostJson } from "./system-http";
 
 type ChatCompletionResponse = {
@@ -31,13 +32,20 @@ export type GeneratedPlatformTitles = {
   wechatTitle: string;
 };
 
-export async function generateArticleWithDeepSeek(input: {
+type ArticleGenerationInput = {
   sourceMarkdown: string;
-  prompt?: string;
-  newDir: string;
-}) {
+  platform: PlatformId;
+  outputDir: string;
+};
+
+type CompleteArticle = (
+  messages: ChatMessage[],
+  purpose: "文章生成" | "文章输出格式修复",
+  temperature: number,
+) => Promise<string>;
+
+export async function generateArticleWithDeepSeek(input: ArticleGenerationInput) {
   const config = await getAppConfig();
-  const prompts = await getPromptLibrary();
   const apiBase = config.llmApiBaseUrl.replace(/\/$/, "");
   const apiKey = config.llmApiKey;
   const model = config.llmModel;
@@ -46,37 +54,46 @@ export async function generateArticleWithDeepSeek(input: {
     throw new Error("LLM API key is not configured.");
   }
 
-  await fs.mkdir(input.newDir, { recursive: true });
-
-  const articleResponse = await callChatCompletion({
-    purpose: "文章生成",
-    apiBase,
-    apiKey,
-    model,
-    temperature: 0.7,
-    messages: [
-      {
-        role: "system",
-        content: `${input.prompt ?? prompts.article_main.content}\n\n${prompts.article_format.content}`,
-      },
-      {
-        role: "user",
-        content: `请基于以下采集到的 Markdown 参考内容生成新文章：\n\n${input.sourceMarkdown}`,
-      },
-    ],
+  return generateArticleWithCompletion(input, async (messages, purpose, temperature) => {
+    const response = await callChatCompletion({
+      purpose,
+      apiBase,
+      apiKey,
+      model,
+      temperature,
+      messages,
+    });
+    return extractContent(response, purpose === "文章生成"
+      ? "文章生成失败：模型没有返回正文。"
+      : "文章生成失败：模型修复输出为空。");
   });
+}
 
-  const combinedContent = extractContent(articleResponse, "文章生成失败：模型没有返回正文。");
+export async function generateArticleWithCompletion(
+  input: ArticleGenerationInput,
+  complete: CompleteArticle,
+) {
+  const prompt = await getPlatformPrompt(input.platform);
+  await fs.mkdir(input.outputDir, { recursive: true });
+
+  const combinedContent = await complete([
+    {
+      role: "system",
+      content: composeArticleSystemPrompt(prompt),
+    },
+    {
+      role: "user",
+      content: `请基于以下采集到的 Markdown 参考内容生成新文章：\n\n${input.sourceMarkdown}`,
+    },
+  ], "文章生成", 0.7);
   const parsed = await parseOrRepairTaggedContent({
-    apiBase,
-    apiKey,
-    model,
     combinedContent,
-    repairPrompt: prompts.article_repair.content,
+    repairPrompt: prompt.article_repair,
+    complete,
   });
   const markdown = parsed.markdown;
   const title = normalizeTitle(extractTitle(markdown));
-  const markdownPath = path.join(input.newDir, `${safeFileName(title)}.md`);
+  const markdownPath = path.join(input.outputDir, `${safeFileName(title)}.md`);
   await fs.writeFile(markdownPath, normalizeMarkdownTitle(markdown, title).trim() + "\n", "utf8");
 
   return {
@@ -139,22 +156,15 @@ async function callChatCompletion(input: {
 }
 
 async function parseOrRepairTaggedContent(input: {
-  apiBase: string;
-  apiKey: string;
-  model: string;
   combinedContent: string;
   repairPrompt: string;
+  complete: CompleteArticle;
 }) {
   try {
     return parseTaggedContent(input.combinedContent);
   } catch {
-    const repairResponse = await callChatCompletion({
-      purpose: "文章输出格式修复",
-      apiBase: input.apiBase,
-      apiKey: input.apiKey,
-      model: input.model,
-      temperature: 0,
-      messages: [
+    const repaired = await input.complete(
+      [
         {
           role: "system",
           content: input.repairPrompt,
@@ -164,8 +174,9 @@ async function parseOrRepairTaggedContent(input: {
           content: input.combinedContent,
         },
       ],
-    });
-    const repaired = extractContent(repairResponse, "文章生成失败：模型修复输出为空。");
+      "文章输出格式修复",
+      0,
+    );
     return parseTaggedContent(repaired);
   }
 }
