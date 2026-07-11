@@ -9,7 +9,7 @@ export function resolvePublishDir(item: CollectorItem, platform: string) {
   const parsed = platformIdSchema.safeParse(normalized);
   const artifact = parsed.success ? item.platformArtifacts[parsed.data] : undefined;
   if (artifact?.dir) return artifact.dir;
-  if (item.newDir) return item.newDir;
+  if (Object.keys(item.platformArtifacts).length === 0 && item.newDir) return item.newDir;
   throw new Error(`发布产物缺失：${platform}`);
 }
 
@@ -17,19 +17,33 @@ export async function publishPlatformArtifacts(
   item: CollectorItem,
   platforms: string[],
   publish: (dir: string, platform: PlatformId) => Promise<SuccessfulPublishResult>,
+  onSuccess?: (result: SuccessfulPublishResult) => Promise<void>,
 ) {
   const results: SuccessfulPublishResult[] = [];
   const failures: Array<{ platform: PlatformId; message: string; details?: string }> = [];
   const platformIds = platforms.map((platform) => platformIdSchema.parse(normalizePlatform(platform)));
 
   for (const platform of orderPublishPlatforms(platformIds)) {
+    let result: SuccessfulPublishResult;
     try {
-      results.push(await publish(resolvePublishDir(item, platform), platform));
+      result = await publish(resolvePublishDir(item, platform), platform);
     } catch (error) {
       const candidate = error as { message?: string; details?: string };
       failures.push({
         platform,
         message: candidate?.message || String(error),
+        details: candidate?.details || "",
+      });
+      continue;
+    }
+    results.push(result);
+    try {
+      await onSuccess?.(result);
+    } catch (error) {
+      const candidate = error as { message?: string; details?: string };
+      failures.push({
+        platform,
+        message: `平台已发布，但本地成功检查点写入失败：${candidate?.message || String(error)}`,
         details: candidate?.details || "",
       });
     }

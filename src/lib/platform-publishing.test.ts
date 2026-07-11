@@ -35,6 +35,16 @@ test("new records publish each platform from its own artifact directory", () => 
   assert.equal(resolvePublishDir(legacyItem, "wechat"), "C:/item/new");
 });
 
+test("new records never fall back to legacy newDir for a missing platform artifact", () => {
+  const partialItem = collectorItemSchema.parse({
+    ...legacyItem,
+    platformArtifacts: {
+      toutiao: { dir: "C:/item/platforms/toutiao", generationStatus: "generated", publishStatus: "not_started" },
+    },
+  });
+  assert.throws(() => resolvePublishDir(partialItem, "wechat"), /发布产物缺失：wechat/);
+});
+
 test("an unavailable X adapter does not prevent the final WeChat attempt", async () => {
   const item = collectorItemSchema.parse({
     ...legacyItem,
@@ -67,6 +77,24 @@ test("an unavailable X adapter does not prevent the final WeChat attempt", async
   assert.deepEqual(calls, ["x", "wechat"]);
   assert.equal(result.results[0].publishStatus, "confirmed");
   assert.equal(result.failures[0].platform, "x");
+});
+
+test("retains an external success when its local checkpoint fails", async () => {
+  const wechatItem = collectorItemSchema.parse({
+    ...legacyItem,
+    platformArtifacts: {
+      wechat: { dir: "C:/item/platforms/wechat", generationStatus: "generated", publishStatus: "not_started" },
+    },
+  });
+  const result = await publishPlatformArtifacts(
+    wechatItem,
+    ["wechat"],
+    async () => ({ success: true, platform: "wechat", postUrl: "https://mp.weixin.qq.com/s/success", publishStatus: "confirmed" }),
+    async () => { throw new Error("Redis checkpoint unavailable"); },
+  );
+  assert.equal(result.results.length, 1);
+  assert.equal(result.results[0].publishStatus, "confirmed");
+  assert.match(result.failures[0].message, /本地成功检查点写入失败.*Redis checkpoint unavailable/);
 });
 
 test("writes each publish manifest inside the target platform directory", async (t) => {

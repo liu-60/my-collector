@@ -124,9 +124,9 @@ async function publishCollectorItemWithLock(
           },
           onAttempt: async (info) => savePublishAttemptLog(publishItemSnapshot, info),
         });
-        await persistPlatformSuccess(redis, publishItemSnapshot.id, config.publishPlatforms, result);
         return result;
       },
+      async (result) => persistPlatformSuccess(redis, publishItemSnapshot.id, config.publishPlatforms, result),
     );
     if (sequence.failures.length) {
       const failed = sequence.failures.map((failure) => `${failure.platform}: ${failure.message}`).join("\n\n");
@@ -204,9 +204,25 @@ async function publishCollectorItemWithLock(
         : item.publishResults;
 
       let failedItem = item;
+      const completedByPlatform = new Map(
+        (error instanceof PublishSequenceError ? error.completedResults : []).map((result) => [result.platform, result]),
+      );
+      for (const result of completedByPlatform.values()) {
+        failedItem = withPlatformPublishStatus(
+          failedItem,
+          result.platform,
+          result.publishStatus || "published",
+        );
+      }
       if (error instanceof PublishSequenceError) {
         for (const failure of error.failedResults) {
-          failedItem = withPlatformPublishStatus(failedItem, failure.platform, "failed", failure.message);
+          const completedResult = completedByPlatform.get(failure.platform);
+          failedItem = withPlatformPublishStatus(
+            failedItem,
+            failure.platform,
+            completedResult?.publishStatus || "failed",
+            failure.message,
+          );
         }
       }
       await updateCollectorItem(redis, {
