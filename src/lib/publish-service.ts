@@ -3,12 +3,17 @@ import { acquirePublishLock, maintainPublishLock, releasePublishLock } from "./a
 import { getCollectorItem, updateCollectorItem } from "./items";
 import {
   PublishSequenceError,
-  publishWithContentFactory,
+  publishWithContentFactoryPlatform,
   type PublishAttemptInfo,
   type PublishLifecycleEvent,
   type SuccessfulPublishResult,
 } from "./publisher";
-import { buildPlatformPublishPlan, writePlatformPublishManifest } from "./platform-publishing";
+import {
+  buildPlatformPublishPlan,
+  publishPlatformArtifacts,
+  writePlatformPublishManifest,
+} from "./platform-publishing";
+import { platformIdSchema } from "./platforms";
 import {
   formatPublishFailureNotification,
   recordPublishFailureKnowledge,
@@ -68,8 +73,8 @@ async function publishCollectorItemWithLock(
     throw new Error("not found");
   }
 
-  if (!item.newDir) {
-    throw new Error("newDir is missing");
+  if (!item.newDir && Object.keys(item.platformArtifacts).length === 0) {
+    throw new Error("发布产物缺失");
   }
 
   const config = await getAppConfig();
@@ -78,22 +83,14 @@ async function publishCollectorItemWithLock(
   const platformsToPublish = config.publishPlatforms.filter((platform) => !existingPlatforms.has(platform));
   const prepared = await preparePublishTitles(redis, item, platformsToPublish, options.platformTitles);
   item = prepared.item;
-  const { plan, manifestPath } = await writePlatformPublishManifest(
-    item,
-    platformsToPublish,
-    config.contentFactoryDir,
-    prepared.overrides,
-  );
-  item = {
-    ...item,
-    platformTitles: {
-      ...item.platformTitles,
-      ...Object.fromEntries(plan.platforms.map((entry) => [entry.platform, entry.title])),
-    },
-  };
   const publishItemSnapshot = item;
 
-  await updateCollectorItem(redis, { ...item, status: "publishing", errorMessage: "" });
+  let publishingItem: CollectorItem = { ...item, status: "publishing", errorMessage: "" };
+  for (const platform of platformsToPublish) {
+    publishingItem = withPlatformPublishStatus(publishingItem, platform, "publishing");
+  }
+  item = publishingItem;
+  await updateCollectorItem(redis, item);
   const qrNotifiedPlatforms = new Set<string>();
 
   try {
@@ -102,27 +99,45 @@ async function publishCollectorItemWithLock(
       itemNumber: item.number,
       step: "publish",
       status: "started",
-      message: `Publishing platforms: ${platformsToPublish.join(",") || "already complete"}; manifest=${manifestPath}`,
+      message: `Publishing platforms: ${platformsToPublish.join(",") || "already complete"}`,
     });
 
-    const results = platformsToPublish.length
-      ? await publishWithContentFactory(item.newDir, {
+    const sequence = await publishPlatformArtifacts(
+      publishItemSnapshot,
+      platformsToPublish,
+      async (publishDir, platform) => {
+        await writePlatformPublishManifest(
+          publishItemSnapshot,
+          [platform],
+          config.contentFactoryDir,
+          prepared.overrides,
+        );
+        const result = await publishWithContentFactoryPlatform(publishDir, platform, {
           ...options,
-          platforms: platformsToPublish,
           onEvent: async (event) => {
-            if (event.type === "wechat-qr-ready" && await notifyTelegramPublishEvent(publishItemSnapshot, event)) {
-              qrNotifiedPlatforms.add(event.platform);
+            if (event.type === "wechat-qr-ready") {
+              await persistPlatformPublishStatus(redis, publishItemSnapshot.id, "wechat", "qr-ready");
+              if (await notifyTelegramPublishEvent(publishItemSnapshot, event)) {
+                qrNotifiedPlatforms.add(event.platform);
+              }
             }
           },
           onAttempt: async (info) => savePublishAttemptLog(publishItemSnapshot, info),
-          onPlatformSuccess: async (result) => persistPlatformSuccess(
-            redis,
-            publishItemSnapshot.id,
-            config.publishPlatforms,
-            result,
-          ),
-        })
-      : [];
+        });
+        await persistPlatformSuccess(redis, publishItemSnapshot.id, config.publishPlatforms, result);
+        return result;
+      },
+    );
+    if (sequence.failures.length) {
+      const failed = sequence.failures.map((failure) => `${failure.platform}: ${failure.message}`).join("\n\n");
+      throw new PublishSequenceError(
+        `Publish failed on ${sequence.failures.map((failure) => failure.platform).join(", ")}.\n\n${failed}`,
+        sequence.failures[0].platform,
+        sequence.results,
+        sequence.failures,
+      );
+    }
+    const results = sequence.results;
     item = await getCollectorItem(redis, itemId);
 
     if (!item) {
@@ -188,8 +203,14 @@ async function publishCollectorItemWithLock(
           })), config.publishPlatforms)
         : item.publishResults;
 
+      let failedItem = item;
+      if (error instanceof PublishSequenceError) {
+        for (const failure of error.failedResults) {
+          failedItem = withPlatformPublishStatus(failedItem, failure.platform, "failed", failure.message);
+        }
+      }
       await updateCollectorItem(redis, {
-        ...item,
+        ...failedItem,
         status: "failed",
         publishUrl: completedResults[0]?.postUrl || item.publishUrl,
         publishPlatform: completedResults.length
@@ -261,8 +282,13 @@ async function persistPlatformSuccess(
     qrScreenshot: result.qrScreenshot || "",
     publishedAt,
   }], platformOrder);
+  const withArtifactStatus = withPlatformPublishStatus(
+    latest,
+    result.platform,
+    result.publishStatus || "published",
+  );
   await updateCollectorItem(redis, {
-    ...latest,
+    ...withArtifactStatus,
     status: "publishing",
     publishUrl: publishResults[0]?.postUrl || latest.publishUrl,
     publishPlatform: publishResults.map((entry) => entry.platform).join(","),
@@ -276,6 +302,37 @@ async function persistPlatformSuccess(
     status: "success",
     message: `平台成功结果已持久化：${result.postUrl}`,
   });
+}
+
+async function persistPlatformPublishStatus(
+  redis: Awaited<ReturnType<typeof getRedisClient>>,
+  itemId: string,
+  platform: string,
+  status: string,
+) {
+  const latest = await getCollectorItem(redis, itemId);
+  if (!latest) throw new Error(`发布状态更新时记录不存在：${itemId}`);
+  await updateCollectorItem(redis, withPlatformPublishStatus(latest, platform, status));
+}
+
+export function withPlatformPublishStatus(
+  item: CollectorItem,
+  platform: string,
+  publishStatus: string,
+  errorMessage = "",
+): CollectorItem {
+  const normalized = platform === "weixin" ? "wechat" : platform;
+  const parsed = platformIdSchema.safeParse(normalized);
+  if (!parsed.success) return item;
+  const artifact = item.platformArtifacts[parsed.data];
+  if (!artifact) return item;
+  return {
+    ...item,
+    platformArtifacts: {
+      ...item.platformArtifacts,
+      [parsed.data]: { ...artifact, publishStatus, errorMessage },
+    },
+  };
 }
 
 async function notifyTelegramPublishFailure(item: CollectorItem, entries: PublishFailureKnowledge[]) {

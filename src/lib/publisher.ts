@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { getAppConfig } from "./app-config";
+import { isPlatformAdapterAvailable, platformIdSchema } from "./platforms";
 
 const execFileAsync = promisify(execFile);
 
@@ -79,6 +80,7 @@ export async function publishWithContentFactoryPlatform(
   platform: string,
   options: PublishOptions = {},
 ): Promise<SuccessfulPublishResult> {
+  assertPlatformAdapterAvailable(platform);
   const maxAttempts = options.dryRun ? 1 : Math.max(1, options.maxAttempts ?? 3);
   return executePublishAttempts({
     platform,
@@ -207,11 +209,30 @@ async function publishWithContentFactoryPlatformOnce(
     throw new ContentFactoryPublishError(result.error || "content-factory publish failed.", formatProcessDetails(stdout, stderr), submissionStarted);
   }
 
-  if (!result.postUrl) {
-    throw new ContentFactoryPublishError("content-factory publish result did not include postUrl.", formatProcessDetails(stdout, stderr), submissionStarted);
-  }
+  return validateSuccessfulPublishResult(result, platform, formatProcessDetails(stdout, stderr), submissionStarted);
+}
 
-  return { ...result, platform: result.platform || platform } as SuccessfulPublishResult;
+export function validateSuccessfulPublishResult(
+  result: PublishResult,
+  platform: string,
+  details = "",
+  submissionStarted = false,
+): SuccessfulPublishResult {
+  if (!result.postUrl) {
+    throw new ContentFactoryPublishError("content-factory publish result did not include postUrl.", details, submissionStarted);
+  }
+  if (isWechatPlatform(platform) && result.publishStatus !== "confirmed") {
+    throw new ContentFactoryPublishError("WeChat publish result is not confirmed.", details, true);
+  }
+  return { ...result, success: true, platform: result.platform || platform, postUrl: result.postUrl };
+}
+
+function assertPlatformAdapterAvailable(platform: string) {
+  const normalized = isWechatPlatform(platform) ? "wechat" : platform;
+  const parsed = platformIdSchema.safeParse(normalized);
+  if (parsed.success && !isPlatformAdapterAvailable(parsed.data)) {
+    throw new ContentFactoryPublishError(`录入脚本尚未接入：${parsed.data}`);
+  }
 }
 
 export function classifyPublishRetry(error: { message: string; details?: string; submissionStarted?: boolean }) {
@@ -246,7 +267,7 @@ function delay(ms: number) {
 }
 
 export async function publishWithContentFactory(
-  dir: string,
+  dir: string | ((platform: string) => string),
   options: PublishOptions = {},
 ): Promise<SuccessfulPublishResult[]> {
   const config = await getAppConfig();
@@ -256,7 +277,8 @@ export async function publishWithContentFactory(
 
   for (const platform of platforms) {
     try {
-      const result = await publishWithContentFactoryPlatform(dir, platform, options);
+      const publishDir = typeof dir === "function" ? dir(platform) : dir;
+      const result = await publishWithContentFactoryPlatform(publishDir, platform, options);
       results.push(result);
       try {
         await options.onPlatformSuccess?.(result);

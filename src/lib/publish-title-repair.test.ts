@@ -117,3 +117,83 @@ test("a stale readable markdown path outside newDir is ignored", async (t) => {
     },
   });
 });
+
+test("repairs a title from the requested platform artifact directory", async (t) => {
+  const article = await createArticle();
+  t.after(() => fs.rm(article.newDir, { recursive: true, force: true }));
+  const item = {
+    ...article.item,
+    newDir: "",
+    newMarkdownPath: "",
+    platformArtifacts: {
+      toutiao: {
+        dir: article.newDir,
+        markdownPath: article.newMarkdownPath,
+        imagePrompt: "",
+        coverImagePath: "",
+        title: "",
+        generationStatus: "generated" as const,
+        publishStatus: "not_started",
+        errorMessage: "",
+      },
+    },
+  };
+
+  const result = await ensurePublishTitles({
+    item,
+    platforms: ["toutiao"],
+    generate: async (input) => {
+      assert.equal(input.articleTitle, "原始文章标题");
+      return { shortTitle: "独立平台修复标题", wechatTitle: "微信标题生成用于满足接口长度约束但本次不会写入头条号平台记录" };
+    },
+  });
+  assert.equal(result.item.platformTitles.toutiao, "独立平台修复标题");
+});
+
+test("repairs distinct platform artifacts from their own articles", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-distinct-title-repair-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const toutiaoDir = path.join(root, "toutiao");
+  const wechatDir = path.join(root, "wechat");
+  await fs.mkdir(toutiaoDir);
+  await fs.mkdir(wechatDir);
+  await fs.writeFile(path.join(toutiaoDir, "article.md"), "# 头条独立原文\n\n正文", "utf8");
+  await fs.writeFile(path.join(wechatDir, "article.md"), "# 微信独立原文\n\n正文", "utf8");
+  const item = collectorItemSchema.parse({
+    ...legacyItemForDistinctArtifacts(),
+    platformArtifacts: {
+      toutiao: { dir: toutiaoDir, generationStatus: "generated", publishStatus: "not_started" },
+      wechat: { dir: wechatDir, generationStatus: "generated", publishStatus: "not_started" },
+    },
+  });
+  const seen: string[] = [];
+
+  const result = await ensurePublishTitles({
+    item,
+    platforms: ["toutiao", "wechat"],
+    generate: async ({ articleTitle }) => {
+      seen.push(articleTitle);
+      return articleTitle.startsWith("头条")
+        ? { shortTitle: "头条平台独立修复标题", wechatTitle: "微信标题占位内容长度满足生成接口要求但不会用于当前头条记录" }
+        : { shortTitle: "短标题占位内容", wechatTitle: "微信平台独立修复标题需要达到二十六个以上字符并保持语义完整可靠" };
+    },
+  });
+
+  assert.deepEqual(seen, ["头条独立原文", "微信独立原文"]);
+  assert.equal(result.item.platformTitles.toutiao, "头条平台独立修复标题");
+  assert.match(result.item.platformTitles.wechat, /^微信平台独立修复标题/);
+});
+
+function legacyItemForDistinctArtifacts() {
+  return {
+    id: "distinct-artifacts",
+    number: 9,
+    url: "https://example.com/distinct",
+    source: "third_party" as const,
+    collectedAt: "2026-07-11T00:00:00.000Z",
+    status: "pending_publish" as const,
+    artifactUrl: "",
+    telegramMessageId: 1,
+    telegramChatId: 1,
+  };
+}

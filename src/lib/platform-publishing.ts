@@ -1,6 +1,41 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isPlatformAdapterAvailable, orderPublishPlatforms, platformIdSchema, type PlatformId } from "./platforms";
+import type { SuccessfulPublishResult } from "./publisher";
 import type { CollectorItem } from "./types";
+
+export function resolvePublishDir(item: CollectorItem, platform: string) {
+  const normalized = normalizePlatform(platform);
+  const parsed = platformIdSchema.safeParse(normalized);
+  const artifact = parsed.success ? item.platformArtifacts[parsed.data] : undefined;
+  if (artifact?.dir) return artifact.dir;
+  if (item.newDir) return item.newDir;
+  throw new Error(`发布产物缺失：${platform}`);
+}
+
+export async function publishPlatformArtifacts(
+  item: CollectorItem,
+  platforms: string[],
+  publish: (dir: string, platform: PlatformId) => Promise<SuccessfulPublishResult>,
+) {
+  const results: SuccessfulPublishResult[] = [];
+  const failures: Array<{ platform: PlatformId; message: string; details?: string }> = [];
+  const platformIds = platforms.map((platform) => platformIdSchema.parse(normalizePlatform(platform)));
+
+  for (const platform of orderPublishPlatforms(platformIds)) {
+    try {
+      results.push(await publish(resolvePublishDir(item, platform), platform));
+    } catch (error) {
+      const candidate = error as { message?: string; details?: string };
+      failures.push({
+        platform,
+        message: candidate?.message || String(error),
+        details: candidate?.details || "",
+      });
+    }
+  }
+  return { results, failures };
+}
 
 type PlatformTitleSpec = {
   minChars: number;
@@ -44,15 +79,18 @@ export async function buildPlatformPublishPlan(
   contentFactoryDir: string,
   overrides: Record<string, string> = {},
 ) {
-  if (!item.newDir) throw new Error("newDir is missing");
   const registry = await loadPlatformRegistry(contentFactoryDir);
-  await assertPublishAssets(item.newDir);
+  for (const platform of platforms) assertPlatformAdapterAvailable(platform);
   await assertSavedLoginState(platforms, registry, contentFactoryDir);
-  const canonicalTitle = await readCanonicalTitle(item.newDir);
-  const plan = platforms.map((platform) => {
+  const plan: PlatformPublishPlanItem[] = [];
+
+  for (const platform of platforms) {
     const id = normalizePlatform(platform);
     const spec = registry.platforms[id];
     if (!spec) throw new Error(`Platform specification not found: ${platform}`);
+    const publishDir = resolvePublishDir(item, id);
+    await assertPublishAssets(publishDir);
+    const canonicalTitle = await readCanonicalTitle(publishDir);
     const title = normalizeTitle(overrides[id] || item.platformTitles[id] || canonicalTitle);
     const titleLength = Array.from(title).length;
     if (titleLength < spec.title.minChars || titleLength > spec.title.maxChars) {
@@ -60,7 +98,7 @@ export async function buildPlatformPublishPlan(
         `${spec.displayName} 标题长度必须为 ${spec.title.minChars}-${spec.title.maxChars} 字，当前 ${titleLength} 字：${title}`,
       );
     }
-    return {
+    plan.push({
       platform: id,
       displayName: spec.displayName,
       canonicalTitle,
@@ -70,9 +108,14 @@ export async function buildPlatformPublishPlan(
       requiredAssets: spec.requiredAssets,
       flow: spec.flow,
       successEvidence: spec.successEvidence,
-    } satisfies PlatformPublishPlanItem;
-  });
-  return { schemaVersion: 1, registryVerifiedAt: registry.verifiedAt, canonicalTitle, platforms: plan };
+    } satisfies PlatformPublishPlanItem);
+  }
+  return {
+    schemaVersion: 1,
+    registryVerifiedAt: registry.verifiedAt,
+    canonicalTitle: plan[0]?.canonicalTitle || "",
+    platforms: plan,
+  };
 }
 
 async function assertPublishAssets(newDir: string) {
@@ -117,17 +160,22 @@ export async function writePlatformPublishManifest(
   overrides: Record<string, string> = {},
 ) {
   const plan = await buildPlatformPublishPlan(item, platforms, contentFactoryDir, overrides);
-  const manifest = {
-    schemaVersion: 1,
-    generatedAt: new Date().toISOString(),
-    canonicalTitle: plan.canonicalTitle,
-    platforms: Object.fromEntries(plan.platforms.map((entry) => [entry.platform, { title: entry.title }])),
-  };
-  const target = path.join(item.newDir, "publish-manifest.json");
-  const temporary = `${target}.${process.pid}.tmp`;
-  await fs.writeFile(temporary, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-  await fs.rename(temporary, target);
-  return { plan, manifestPath: target };
+  const manifestPaths: Record<string, string> = {};
+
+  for (const entry of plan.platforms) {
+    const manifest = {
+      schemaVersion: 1,
+      generatedAt: new Date().toISOString(),
+      canonicalTitle: entry.canonicalTitle,
+      platforms: { [entry.platform]: { title: entry.title } },
+    };
+    const target = path.join(resolvePublishDir(item, entry.platform), "publish-manifest.json");
+    const temporary = `${target}.${process.pid}.tmp`;
+    await fs.writeFile(temporary, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+    await fs.rename(temporary, target);
+    manifestPaths[entry.platform] = target;
+  }
+  return { plan, manifestPaths, manifestPath: Object.values(manifestPaths)[0] || "" };
 }
 
 async function loadPlatformRegistry(contentFactoryDir: string) {
@@ -152,6 +200,14 @@ async function readCanonicalTitle(newDir: string) {
 
 function normalizePlatform(platform: string) {
   return platform === "weixin" ? "wechat" : platform;
+}
+
+function assertPlatformAdapterAvailable(platform: string) {
+  const normalized = normalizePlatform(platform);
+  const parsed = platformIdSchema.safeParse(normalized);
+  if (parsed.success && !isPlatformAdapterAvailable(parsed.data)) {
+    throw new Error(`录入脚本尚未接入：${parsed.data}`);
+  }
 }
 
 function normalizeTitle(value: string) {

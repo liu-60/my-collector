@@ -1,6 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyPublishRetry, executePublishAttempts, parsePublishLifecycleEvent } from "./publisher";
+import {
+  classifyPublishRetry,
+  executePublishAttempts,
+  parsePublishLifecycleEvent,
+  publishWithContentFactoryPlatform,
+  validateSuccessfulPublishResult,
+} from "./publisher";
+
+test("future platform fails before the external publisher is spawned", async () => {
+  await assert.rejects(
+    publishWithContentFactoryPlatform("C:/item/platforms/x", "x"),
+    /录入脚本尚未接入：x/,
+  );
+});
+
+test("WeChat QR readiness is not accepted as final publish success", () => {
+  assert.throws(() => validateSuccessfulPublishResult({
+    success: true,
+    platform: "wechat",
+    postUrl: "https://mp.weixin.qq.com/cgi-bin/appmsg",
+    publishStatus: "qr-ready",
+  }, "wechat"), /not confirmed/);
+
+  assert.doesNotThrow(() => validateSuccessfulPublishResult({
+    success: true,
+    platform: "wechat",
+    postUrl: "https://mp.weixin.qq.com\/s\/confirmed",
+    publishStatus: "confirmed",
+  }, "wechat"));
+});
 
 test("parses a valid WeChat QR lifecycle event", () => {
   const event = parsePublishLifecycleEvent(`COLLECTOR_PUBLISH_EVENT ${JSON.stringify({
