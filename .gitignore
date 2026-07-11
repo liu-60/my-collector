@@ -13,5 +13,6 @@ telegram-updates-debug.json
 .edge-runtime
 .redis
 .runtime
+.worktrees/
 content-factory
 .self-test/*
