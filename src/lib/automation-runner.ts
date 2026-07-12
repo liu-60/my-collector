@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import path from "node:path";
 import sharp from "sharp";
 import { captureUrlToOld } from "./content";
 import { acquireAutomationLock, maintainAutomationLock, releaseAutomationLock } from "./automation-lock";
@@ -9,13 +8,15 @@ import { getAppConfig } from "./app-config";
 import { clearManagedCoverFiles, copyLargestImageToCover, findImagesRecursively } from "./cover-image";
 import { generateImageToDir } from "./image-generation";
 import { createCollectorItem, getCollectorItem, nextProcessableItem, saveCollectorItems, updateCollectorItem } from "./items";
-import { generateArticleWithDeepSeek, generatePlatformTitles } from "./llm";
-import { newDir, oldDir } from "./paths";
+import { generateArticleWithDeepSeek, type GeneratedArticle } from "./llm";
+import { itemRoot, oldDir, platformDir } from "./paths";
+import type { PlatformId } from "./platforms";
 import { publishCollectorItem } from "./publish-service";
-import { hasPublishReadyAssets } from "./publication";
+import { hasPublishReadyPlatformArtifacts } from "./publication";
 import { getRedisClient } from "./redis";
 import { clearCurrentAutomationTask, setCurrentAutomationTask } from "./task-status";
 import { saveTaskLog } from "./task-logs";
+import type { CollectorItem } from "./types";
 
 export async function drainAutomationQueue() {
   const redis = await getRedisClient();
@@ -75,34 +76,25 @@ export async function runAutomationSelfTest() {
       },
     });
     const completed = await getCollectorItem(await getRedisClient(), item.id);
-    if (completed?.status !== "pending_publish" || !/collected-cover\.(?:png|jpe?g|webp|gif)$/i.test(completed.generatedImagePath)) {
+    if (completed?.status !== "pending_publish") {
       throw new Error(`Self-test did not reach pending_publish with a collected cover: ${completed?.status || "missing"}`);
     }
     if (!publishTriggered) {
       throw new Error("Self-test did not trigger the automatic publish handoff. Check AUTO_PUBLISH_ENABLED.");
     }
-    const shortTitleLength = Array.from(completed.platformTitles.toutiao || "").length;
-    const baijiahaoTitleLength = Array.from(completed.platformTitles.baijiahao || "").length;
-    const wechatTitleLength = Array.from(completed.platformTitles.wechat || "").length;
-    if (
-      completed.platformTitles.toutiao !== completed.platformTitles.baijiahao
-      || shortTitleLength < 8
-      || shortTitleLength > 25
-      || baijiahaoTitleLength < 8
-      || baijiahaoTitleLength > 25
-      || wechatTitleLength < 26
-      || wechatTitleLength > 35
-    ) {
-      throw new Error(
-        `Self-test generated invalid platform titles: toutiao=${shortTitleLength}, baijiahao=${baijiahaoTitleLength}, wechat=${wechatTitleLength}`,
-      );
-    }
-    const cover = await fs.stat(completed.generatedImagePath);
-    if (cover.size !== fixture.largestImageSize) {
-      throw new Error(`Self-test selected the wrong captured image: expected ${fixture.largestImageSize} bytes, received ${cover.size}`);
+    for (const [platform, artifact] of Object.entries(completed.platformArtifacts)) {
+      if (!artifact || !/collected-cover\.(?:png|jpe?g|webp|gif)$/i.test(artifact.coverImagePath)) {
+        throw new Error(`Self-test did not create a collected cover for ${platform}.`);
+      }
+      const cover = await fs.stat(artifact.coverImagePath);
+      if (cover.size !== fixture.largestImageSize) {
+        throw new Error(
+          `Self-test selected the wrong captured image for ${platform}: expected ${fixture.largestImageSize} bytes, received ${cover.size}`,
+        );
+      }
     }
     console.log(
-      `Self-test passed #${completed.number}: collected-cover=${cover.size} bytes; titles=${shortTitleLength}/${wechatTitleLength}; auto-publish=triggered`,
+      `Self-test passed #${completed.number}: ${Object.keys(completed.platformArtifacts).length} platform cover(s), ${fixture.largestImageSize} bytes; auto-publish=triggered`,
     );
   } finally {
     if (fixture) await fixture.close();
@@ -145,7 +137,8 @@ async function processAutomationItem(
 
   try {
     const itemOldDir = oldDir(item.number);
-    const itemNewDir = newDir(item.number);
+    const appConfig = await getAppConfig();
+    const publishPlatforms = appConfig.publishPlatforms as PlatformId[];
 
     await logItemStep(item.id, item.number, "capture", "started", item.url);
     const captured = await captureUrlToOld(item.url, itemOldDir);
@@ -157,87 +150,60 @@ async function processAutomationItem(
       `Captured markdown and ${captured.imagePaths.length} image(s)`,
     );
 
-    await logItemStep(item.id, item.number, "article-llm", "started", "Generating article markdown");
-    const generated = await generateArticleWithDeepSeek({
-      sourceMarkdown: captured.markdown,
-      platform: "wechat",
-      outputDir: itemNewDir,
-    });
-    await logItemStep(item.id, item.number, "article-llm", "success", generated.markdownPath);
-
     let updated = await getCollectorItem(redis, item.id);
     if (!updated) throw new Error(`Record no longer exists: ${item.id}`);
     updated = {
       ...updated,
-      artifactUrl: path.dirname(itemNewDir),
+      artifactUrl: itemRoot(item.number),
       oldDir: itemOldDir,
-      newDir: itemNewDir,
       oldMarkdownPath: captured.markdownPath,
-      newMarkdownPath: generated.markdownPath,
-      imagePrompt: generated.imagePrompt,
+      newDir: "",
+      newMarkdownPath: "",
+      imagePrompt: "",
+      generatedImagePath: "",
       errorMessage: "",
     };
     await updateCollectorItem(redis, updated);
 
-    const generatedImagePath = await generateImageWithCollectedFallback({
-      prompt: generated.imagePrompt,
-      outputDir: itemNewDir,
+    updated = await generatePlatformArtifacts({
+      item: updated,
+      platforms: publishPlatforms,
+      sourceMarkdown: captured.markdown,
       oldDir: itemOldDir,
-      itemId: item.id,
-      itemNumber: item.number,
-      generateImage: options.forceCollectedCover ? async () => "" : generateImageToDir,
+      generateArticle: async (input) => {
+        await logItemStep(item.id, item.number, `article-llm:${input.platform}`, "started", "Generating article markdown");
+        const generated = await generateArticleWithDeepSeek(input);
+        await logItemStep(item.id, item.number, `article-llm:${input.platform}`, "success", generated.markdownPath);
+        return generated;
+      },
+      generateCover: ({ prompt, outputDir }) => generateImageWithCollectedFallback({
+        prompt,
+        outputDir,
+        oldDir: itemOldDir,
+        itemId: item.id,
+        itemNumber: item.number,
+        generateImage: options.forceCollectedCover ? async () => "" : generateImageToDir,
+      }),
+      saveItem: (next) => updateCollectorItem(redis, next),
     });
-    updated = await getCollectorItem(redis, item.id);
-    if (!updated) throw new Error(`Record no longer exists: ${item.id}`);
-    updated = { ...updated, generatedImagePath };
-    await updateCollectorItem(redis, updated);
 
-    await logItemStep(item.id, item.number, "title-llm", "started", "Generating platform-specific titles");
-    const platformTitles = await generatePlatformTitles({
-      articleTitle: generated.title,
-      articleMarkdown: generated.markdown,
-    });
-    await logItemStep(
-      item.id,
-      item.number,
-      "title-llm",
-      "success",
-      `短标题(${Array.from(platformTitles.shortTitle).length})=${platformTitles.shortTitle}; 微信标题(${Array.from(platformTitles.wechatTitle).length})=${platformTitles.wechatTitle}`,
-    );
-
-    updated = await getCollectorItem(redis, item.id);
-    if (!updated) {
-      throw new Error(`Record no longer exists: ${item.id}`);
+    if (updated.status === "failed") {
+      await clearCurrentAutomationTask(`Failed #${item.number}`);
+      await logItemStep(item.id, item.number, "automation", "failed", updated.errorMessage);
+      console.error(`Failed #${item.number}: ${updated.errorMessage}`);
+      return;
     }
 
-    updated = {
-      ...updated,
-      status: "completed",
-      artifactUrl: path.dirname(itemNewDir),
-      oldDir: itemOldDir,
-      newDir: itemNewDir,
-      oldMarkdownPath: captured.markdownPath,
-      newMarkdownPath: generated.markdownPath,
-      imagePrompt: generated.imagePrompt,
-      generatedImagePath,
-      platformTitles: {
-        ...updated.platformTitles,
-        toutiao: platformTitles.shortTitle,
-        baijiahao: platformTitles.shortTitle,
-        wechat: platformTitles.wechatTitle,
-      },
-      errorMessage: "",
-    };
-
-    const readyToPublish = await hasPublishReadyAssets(updated);
+    const readyToPublish = await hasPublishReadyPlatformArtifacts(updated, publishPlatforms);
 
     if (readyToPublish) {
       updated = { ...updated, status: "pending_publish" };
+    } else {
+      updated = { ...updated, status: "completed" };
     }
 
     await updateCollectorItem(redis, updated);
 
-    const appConfig = await getAppConfig();
     if (readyToPublish && appConfig.autoPublishEnabled && !options.skipAutoPublish) {
       console.log(`Publishing #${item.number}: ${appConfig.publishPlatforms.join(",")}`);
       await (options.publisher || publishCollectorItem)(item.id, { waitForLockMs: 45 * 60 * 1000 });
@@ -272,6 +238,100 @@ async function processAutomationItem(
     );
     console.error(`Failed #${item.number}:`, error);
   }
+}
+
+export async function generatePlatformArtifacts(input: {
+  item: CollectorItem;
+  platforms: PlatformId[];
+  sourceMarkdown: string;
+  oldDir: string;
+  outputDirFor?: (platform: PlatformId) => string;
+  generateArticle?: (input: {
+    sourceMarkdown: string;
+    platform: PlatformId;
+    outputDir: string;
+  }) => Promise<GeneratedArticle>;
+  generateCover?: (input: { prompt: string; outputDir: string; oldDir: string }) => Promise<string>;
+  saveItem: (item: CollectorItem) => Promise<void>;
+}) {
+  let updated = input.item;
+  const failures: string[] = [];
+
+  for (const platform of input.platforms) {
+    const outputDir = input.outputDirFor?.(platform) ?? platformDir(updated.number, platform);
+    await fs.mkdir(outputDir, { recursive: true });
+    updated = {
+      ...updated,
+      platformArtifacts: {
+        ...updated.platformArtifacts,
+        [platform]: {
+          dir: outputDir,
+          generationStatus: "pending",
+          publishStatus: "not_started",
+          errorMessage: "",
+        },
+      },
+    };
+    await input.saveItem(updated);
+
+    try {
+      const generated = await (input.generateArticle ?? generateArticleWithDeepSeek)({
+        sourceMarkdown: input.sourceMarkdown,
+        platform,
+        outputDir,
+      });
+      const coverImagePath = await (input.generateCover ?? ((coverInput) => generateImageWithCollectedFallback({
+        ...coverInput,
+        itemId: updated.id,
+        itemNumber: updated.number,
+      })))({
+        prompt: generated.imagePrompt,
+        outputDir,
+        oldDir: input.oldDir,
+      });
+      updated = {
+        ...updated,
+        platformArtifacts: {
+          ...updated.platformArtifacts,
+          [platform]: {
+            dir: outputDir,
+            markdownPath: generated.markdownPath,
+            imagePrompt: generated.imagePrompt,
+            coverImagePath,
+            title: generated.title,
+            generationStatus: "generated",
+            publishStatus: "not_started",
+            errorMessage: "",
+          },
+        },
+      };
+    } catch (error) {
+      const message = normalizeAutomationError(error);
+      failures.push(`${platform}: ${message}`);
+      updated = {
+        ...updated,
+        platformArtifacts: {
+          ...updated.platformArtifacts,
+          [platform]: {
+            ...updated.platformArtifacts[platform],
+            dir: outputDir,
+            generationStatus: "failed",
+            publishStatus: "not_started",
+            errorMessage: message,
+          },
+        },
+      };
+    }
+
+    await input.saveItem(updated);
+  }
+
+  if (failures.length > 0) {
+    updated = { ...updated, status: "failed", errorMessage: failures.join("; ") };
+    await input.saveItem(updated);
+  }
+
+  return updated;
 }
 
 async function generateImageWithCollectedFallback(input: {

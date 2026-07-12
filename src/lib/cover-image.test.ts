@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
 import test from "node:test";
+import { generatePlatformArtifacts } from "./automation-runner";
 import { clearManagedCoverFiles, copyLargestImageToCover } from "./cover-image";
+import { collectorItemSchema, type CollectorItem } from "./types";
 
 test("largest captured image replaces stale managed covers", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-cover-"));
@@ -54,4 +56,61 @@ test("cover extension follows the decoded image format", async () => {
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test("a failed platform does not prevent later platforms from generating independent assets", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-platform-generation-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const sourceImage = await sharp({
+    create: { width: 64, height: 64, channels: 4, background: { r: 10, g: 20, b: 30, alpha: 1 } },
+  }).png().toBuffer();
+  const sourceImagePath = path.join(root, "source.png");
+  await fs.writeFile(sourceImagePath, sourceImage);
+  const item = collectorItemSchema.parse({
+    id: "item-1",
+    number: 1,
+    url: "https://example.com/article",
+    source: "third_party",
+    collectedAt: new Date(0).toISOString(),
+    status: "processing",
+    artifactUrl: root,
+    telegramMessageId: 0,
+    telegramChatId: 0,
+  });
+  const saved: CollectorItem[] = [];
+
+  const result = await generatePlatformArtifacts({
+    item,
+    platforms: ["wechat", "toutiao"],
+    sourceMarkdown: "# source",
+    oldDir: root,
+    outputDirFor: (platform) => path.join(root, platform),
+    generateArticle: async ({ platform, outputDir }) => {
+      if (platform === "wechat") throw new Error("wechat generation failed");
+      await fs.mkdir(outputDir, { recursive: true });
+      const markdownPath = path.join(outputDir, "article.md");
+      await fs.writeFile(markdownPath, "# toutiao\n", "utf8");
+      return {
+        title: "toutiao",
+        markdown: "# toutiao",
+        markdownPath,
+        imagePrompt: "cover",
+      };
+    },
+    generateCover: async ({ outputDir }) => copyLargestImageToCover([sourceImagePath], outputDir),
+    saveItem: async (updated) => {
+      saved.push(updated);
+    },
+  });
+
+  assert.equal(result.status, "failed");
+  assert.equal(result.platformArtifacts.wechat?.generationStatus, "failed");
+  assert.equal(result.platformArtifacts.wechat?.errorMessage, "wechat generation failed");
+  assert.equal(result.platformArtifacts.toutiao?.generationStatus, "generated");
+  assert.equal(result.platformArtifacts.toutiao?.errorMessage, "");
+  const toutiaoCover = result.platformArtifacts.toutiao?.coverImagePath || "";
+  assert.equal(path.basename(toutiaoCover), "collected-cover.png");
+  assert.equal((await fs.stat(toutiaoCover)).size, sourceImage.length);
+  assert.ok(saved.some((entry) => entry.platformArtifacts.wechat?.generationStatus === "failed"));
+  assert.ok(saved.some((entry) => entry.platformArtifacts.toutiao?.generationStatus === "generated"));
 });
