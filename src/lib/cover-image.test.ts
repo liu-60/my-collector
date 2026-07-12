@@ -114,3 +114,47 @@ test("a failed platform does not prevent later platforms from generating indepen
   assert.ok(saved.some((entry) => entry.platformArtifacts.wechat?.generationStatus === "failed"));
   assert.ok(saved.some((entry) => entry.platformArtifacts.toutiao?.generationStatus === "generated"));
 });
+
+test("an uncreatable platform directory does not prevent the next platform", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-platform-dir-failure-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const blockedPath = path.join(root, "wechat");
+  await fs.writeFile(blockedPath, "not a directory", "utf8");
+  const item = collectorItemSchema.parse({
+    id: "item-dir-failure",
+    number: 2,
+    url: "https://example.com/article",
+    source: "third_party",
+    collectedAt: new Date(0).toISOString(),
+    status: "processing",
+    artifactUrl: root,
+    telegramMessageId: 0,
+    telegramChatId: 0,
+  });
+  const generatedPlatforms: string[] = [];
+
+  const result = await generatePlatformArtifacts({
+    item,
+    platforms: ["wechat", "toutiao"],
+    sourceMarkdown: "# source",
+    oldDir: root,
+    outputDirFor: (platform) => platform === "wechat" ? blockedPath : path.join(root, platform),
+    generateArticle: async ({ platform, outputDir }) => {
+      generatedPlatforms.push(platform);
+      const markdownPath = path.join(outputDir, "article.md");
+      await fs.writeFile(markdownPath, "# generated", "utf8");
+      return { title: platform, markdown: "# generated", markdownPath, imagePrompt: "cover" };
+    },
+    generateCover: async ({ outputDir }) => {
+      const cover = path.join(outputDir, "cover.png");
+      await fs.writeFile(cover, "image", "utf8");
+      return cover;
+    },
+    saveItem: async () => undefined,
+  });
+
+  assert.deepEqual(generatedPlatforms, ["toutiao"]);
+  assert.equal(result.platformArtifacts.wechat?.generationStatus, "failed");
+  assert.match(result.platformArtifacts.wechat?.errorMessage || "", /EEXIST/);
+  assert.equal(result.platformArtifacts.toutiao?.generationStatus, "generated");
+});

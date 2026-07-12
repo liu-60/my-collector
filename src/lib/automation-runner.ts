@@ -259,7 +259,6 @@ export async function generatePlatformArtifacts(input: {
 
   for (const platform of input.platforms) {
     const outputDir = input.outputDirFor?.(platform) ?? platformDir(updated.number, platform);
-    await fs.mkdir(outputDir, { recursive: true });
     updated = {
       ...updated,
       platformArtifacts: {
@@ -275,6 +274,7 @@ export async function generatePlatformArtifacts(input: {
     await input.saveItem(updated);
 
     try {
+      await fs.mkdir(outputDir, { recursive: true });
       const generated = await (input.generateArticle ?? generateArticleWithDeepSeek)({
         sourceMarkdown: input.sourceMarkdown,
         platform,
