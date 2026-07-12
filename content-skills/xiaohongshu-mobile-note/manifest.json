@@ -1,0 +1,16 @@
+{
+  "id": "xiaohongshu-mobile-note",
+  "name": "小红书移动端笔记",
+  "description": "把参考内容重新组织为逻辑清楚、短段落、纯文本的小红书独立笔记。",
+  "version": 1,
+  "platforms": ["xiaohongshu"],
+  "priority": 100,
+  "entry": "SKILL.md",
+  "outputFormat": "plain_text",
+  "capability": "article-guidance",
+  "source": {
+    "url": "https://github.com/findhappyman/ai-skills/blob/master/article-optimizer/references/xiaohongshu-format-guide.md",
+    "license": "MIT declared in repository metadata; no LICENSE file at referenced revision",
+    "mode": "adapted-guidance"
+  }
+}

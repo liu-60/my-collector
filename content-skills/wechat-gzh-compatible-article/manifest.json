@@ -1,0 +1,16 @@
+{
+  "id": "wechat-gzh-compatible-article",
+  "name": "公众号兼容文章",
+  "description": "生成结构清晰、移动端友好且可交给独立公众号排版器处理的 Markdown 正文。",
+  "version": 1,
+  "platforms": ["wechat"],
+  "priority": 100,
+  "entry": "SKILL.md",
+  "outputFormat": "markdown",
+  "capability": "article-guidance",
+  "source": {
+    "url": "https://github.com/isjiamu/gzh-design-skill",
+    "license": "AGPL-3.0-or-later (compatibility reference only; no upstream code copied)",
+    "mode": "compatibility-only"
+  }
+}
