@@ -165,6 +165,7 @@ test("bundled WeChat and Xiaohongshu skills declare isolated article guidance", 
   assert.equal(xiaohongshu.manifest.outputFormat, "plain_text");
   assert.equal(xiaohongshu.manifest.source.mode, "adapted-guidance");
   assert.match(xiaohongshu.instructions, /禁止.*Markdown|不得.*Markdown/);
+  assert.match(xiaohongshu.instructions, /标题.*不超过 20/);
 });
 
 async function withSkillRoot(run: (root: string) => Promise<void>) {

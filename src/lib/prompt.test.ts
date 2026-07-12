@@ -43,6 +43,12 @@ test("provides distinct main prompts and keeps the default X prompt free of WeCh
   assert.match(DEFAULT_PLATFORM_PROMPTS.x.article_main, /短帖|线程/);
 });
 
+test("keeps the default WeChat role source-driven instead of forcing a historical topic", () => {
+  assert.match(DEFAULT_PLATFORM_PROMPTS.wechat.article_main, /忠于.*参考|不得.*虚构/);
+  assert.doesNotMatch(DEFAULT_PLATFORM_PROMPTS.wechat.article_main, /中美 AI 竞争|中国 AI 自主能力/);
+  assert.ok(DEFAULT_PLATFORM_PROMPTS.wechat.polishLevel <= 0.1);
+});
+
 test("composes role, skills, output protocol, and polish constraints in a stable order", async () => {
   const { skills } = await loadPlatformContentSkills({
     platform: "wechat",

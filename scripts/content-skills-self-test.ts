@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
+import dotenv from "dotenv";
 import sharp from "sharp";
-import { generateArticleWithCompletion } from "../src/lib/llm";
-import { DEFAULT_PLATFORM_PROMPTS, setPlatformPromptLibrary } from "../src/lib/prompt";
+import { generateArticleWithCompletion, generateArticleWithDeepSeek } from "../src/lib/llm";
+import {
+  DEFAULT_PLATFORM_PROMPTS,
+  composeArticleSystemPrompt,
+  getPlatformPromptContext,
+  setPlatformPromptLibrary,
+} from "../src/lib/prompt";
 import type { PlatformId } from "../src/lib/platforms";
 
+dotenv.config({ path: path.resolve(process.cwd(), ".env.local"), quiet: true });
+
+const live = process.argv.includes("--live");
+const execFileAsync = promisify(execFile);
 const outputRoot = path.resolve(process.cwd(), ".self-test", "content-skills");
 const relativeOutputRoot = path.relative(process.cwd(), outputRoot);
 if (!relativeOutputRoot || relativeOutputRoot.startsWith("..") || path.isAbsolute(relativeOutputRoot)) {
@@ -115,6 +127,14 @@ Reflect.set(globalThis, redisKey, {
     values.set(name, value);
     return "OK";
   },
+  zAdd: async () => 1,
+  zCard: async () => 0,
+  zRange: async () => [],
+  multi: () => ({
+    del() { return this; },
+    zRem() { return this; },
+    exec: async () => [],
+  }),
 });
 
 try {
@@ -124,44 +144,82 @@ try {
   for (const platform of ["wechat", "xiaohongshu"] as const satisfies PlatformId[]) {
     const sample = samples[platform];
     const outputDir = path.join(outputRoot, platform);
-    let systemPrompt = "";
-    const generated = await generateArticleWithCompletion({
-      sourceMarkdown: "# 平台内容 Skills 设计\n\n把平台角色、内容工作流和输出协议拆开，并保证事实忠实。",
+    const generationInput = {
+      sourceMarkdown: `# 平台内容 Skills 设计
+
+内容平台需要把角色提示词、可复用内容工作流和最终输出协议拆开。每个平台只能装载支持自己的 Skill，并允许用户主动卸载默认 Skill，或叠加输出格式一致的多个 Skill。
+
+运行时要拒绝重复 ID、路径穿越、缺失入口、跨平台绑定和输出格式冲突。生成内容必须忠于来源；Skill 示例不能成为新事实。小红书保持原文情绪和表达，润色程度默认 0.1。`,
       platform,
       outputDir,
-    }, async (messages, purpose) => {
-      assert.equal(purpose, "文章生成");
-      systemPrompt = messages[0].content;
-      return sample.completion;
-    });
+    } as const;
+    const context = await getPlatformPromptContext(platform);
+    const systemPrompt = composeArticleSystemPrompt(context.prompt, context.skills);
+    const generated = live
+      ? await generateArticleWithDeepSeek(generationInput)
+      : await generateArticleWithCompletion(generationInput, async (_messages, purpose) => {
+        assert.equal(purpose, "文章生成");
+        return sample.completion;
+      });
 
     assert.match(systemPrompt, new RegExp(`CONTENT_SKILL id="${sample.requiredSkill}"`));
     assert.doesNotMatch(systemPrompt, new RegExp(sample.forbiddenSkill));
     assert.equal(path.extname(generated.markdownPath), platform === "xiaohongshu" ? ".txt" : ".md");
+    const generatedContent = await fs.readFile(generated.markdownPath, "utf8");
     if (platform === "wechat") {
-      assert.doesNotMatch(await fs.readFile(generated.markdownPath, "utf8"), /<html|<body/i);
+      assert.match(generatedContent, /^#\s+.+/m);
+      assert.match(generatedContent, /^##\s+.+/m);
+      assert.doesNotMatch(generatedContent, /<html|<body/i);
+    } else {
+      assert.doesNotMatch(generatedContent, /(?:^|\n)#{1,6}\s|<\/?[a-z][^>]*>|\[[^\]]+\]\([^)]+\)/i);
+      const titleLength = Array.from(generatedContent.split(/\r?\n/).find((line) => line.trim()) || "").length;
+      assert.ok(titleLength <= 20, `小红书标题超过 20 字：${titleLength}`);
     }
 
     const coverPath = path.join(outputDir, "cover.png");
     await writeCover(coverPath, sample.cover);
+    const publisherDryRun = platform === "wechat" ? await verifyWechatPublisher(outputDir) : undefined;
     const manifestPath = path.join(outputDir, "material-manifest.json");
     await fs.writeFile(manifestPath, JSON.stringify({
       platform,
+      generationMode: live ? "live-llm" : "deterministic-fixture",
       skillIds: DEFAULT_PLATFORM_PROMPTS[platform].skillIds,
       contentFormat: generated.contentFormat,
       article: path.basename(generated.markdownPath),
       cover: path.basename(coverPath),
       imagePrompt: generated.imagePrompt,
       htmlUploadCheck: platform === "wechat" ? "not-applicable: markdown output" : undefined,
+      publisherDryRun,
     }, null, 2) + "\n", "utf8");
     results.push({ platform, article: generated.markdownPath, cover: coverPath, manifest: manifestPath });
   }
 
-  process.stdout.write(`Skills self-test passed:\n${results.map((result) =>
+  process.stdout.write(`Skills ${live ? "live LLM " : ""}self-test passed:\n${results.map((result) =>
     `- ${result.platform}: ${result.article}; ${result.cover}`).join("\n")}\n`);
 } finally {
   if (previousRedis === undefined) Reflect.deleteProperty(globalThis, redisKey);
   else Reflect.set(globalThis, redisKey, previousRedis);
+}
+
+async function verifyWechatPublisher(outputDir: string) {
+  const contentFactoryDir = process.env.CONTENT_FACTORY_DIR
+    ? path.resolve(process.env.CONTENT_FACTORY_DIR)
+    : path.resolve(process.cwd(), "content-factory");
+  const publisherScript = path.join(contentFactoryDir, "Ltool", "scripts", "collector-publish.js");
+  const { stdout } = await execFileAsync(process.execPath, [
+    publisherScript,
+    "--dir",
+    outputDir,
+    "--platform",
+    "wechat",
+    "--dry-run",
+  ], { cwd: process.cwd(), windowsHide: true, timeout: 30_000 });
+  const marker = stdout.split(/\r?\n/).find((line) => line.startsWith("COLLECTOR_PUBLISH_RESULT "));
+  assert.ok(marker, "公众号发布器 dry-run 未返回结果标记");
+  const result = JSON.parse(marker.slice("COLLECTOR_PUBLISH_RESULT ".length)) as { success?: boolean; dryRun?: boolean };
+  assert.equal(result.success, true);
+  assert.equal(result.dryRun, true);
+  return "passed";
 }
 
 async function writeCover(outputPath: string, input: {
