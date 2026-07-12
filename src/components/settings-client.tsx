@@ -24,7 +24,7 @@ import {
   Typography,
 } from "antd";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import type { PublicAppConfig } from "@/lib/app-config";
+import { supportedPublishPlatforms, type PublicAppConfig } from "@/lib/app-config";
 
 const { Paragraph, Text, Title } = Typography;
 
@@ -32,12 +32,6 @@ type SettingsFormValues = Omit<PublicAppConfig, "llmApiKeyConfigured" | "imageAp
   llmApiKey?: string;
   imageApiKey?: string;
 };
-
-const publishPlatformOptions = [
-  { label: "微信公众号", value: "wechat" },
-  { label: "头条号", value: "toutiao" },
-  { label: "百家号", value: "baijiahao" },
-];
 
 export function SettingsClient() {
   const { message } = App.useApp();
@@ -209,7 +203,7 @@ export function SettingsClient() {
             label="启用发布平台"
             rules={[{ required: true, message: "至少选择一个发布平台" }]}
           >
-            <Checkbox.Group options={publishPlatformOptions} />
+            <Checkbox.Group options={supportedPublishPlatforms} />
           </Form.Item>
           <Form.Item
             name="contentFactoryDir"
@@ -220,7 +214,7 @@ export function SettingsClient() {
           </Form.Item>
           <Divider />
           <Paragraph type="secondary" className="compactParagraph">
-            点击发布时会按当前勾选的平台串行执行，平台顺序为微信公众号、头条号、百家号。
+            点击发布时会按当前勾选的平台串行执行，微信公众号固定最后；尚未接入录入脚本的平台会明确报错。
           </Paragraph>
         </Card>
 

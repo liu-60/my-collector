@@ -30,10 +30,10 @@ npm run tunnel
 
 ```text
 C:\Users\Administrator\Desktop\main-doc\<编号>\old
-C:\Users\Administrator\Desktop\main-doc\<编号>\new
+C:\Users\Administrator\Desktop\main-doc\<编号>\platforms\<平台>
 ```
 
-`old` 保存采集到的原始 Markdown 和图片，`new` 保存 LLM 生成的新 Markdown、上传图片或图片模型生成图。`new` 中同时存在 Markdown 和图片时，记录状态会标记为 `待发布`。
+`old` 只保存一次采集得到的原始 Markdown 和图片。每个启用平台使用独立的 `platforms/<平台>` 目录保存该平台的 Markdown、封面与发布清单，平台间不得复用或回退到其他平台的产物。历史记录的 `new` 目录仍可读取，但新任务不再以它作为平台产物来源。
 
 ## 配置
 
@@ -41,19 +41,19 @@ C:\Users\Administrator\Desktop\main-doc\<编号>\new
 
 - LLM：`LLM_API_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`
 - 图片生成：`IMAGE_API_BASE_URL`、`IMAGE_MODEL`、`IMAGE_API_KEY`、`IMAGE_GENERATION_ENABLED`
-- 发布：`CONTENT_FACTORY_DIR`、`PUBLISH_PLATFORM`
+- 发布：`CONTENT_FACTORY_DIR`、`PUBLISH_PLATFORMS`（逗号分隔）
 
 密钥接口会做脱敏返回；如需替换密钥，在系统设置里重新填写完整值。
 当前图片服务 `/v1/models` 返回的可用图片模型为 `gpt-image-2`，配置中应使用这个实际模型 ID。
 
 ## 发布
 
-采集平台通过 `C:\Users\Administrator\Documents\content-factory` 的 `collector:publish` 脚本发布当前编号 `new` 目录里的文档和封面图。发布成功后，返回地址会写入当前记录并在面板展示。
+采集平台通过 `C:\Users\Administrator\Documents\content-factory` 的 `collector:publish` 脚本逐个平台发布各自目录里的文档和封面图。当前已接入微信公众号、头条号和百家号；小红书、哔哩哔哩和 X 只有配置、提示词与独立产物能力，启用后会在发布阶段明确返回“录入脚本尚未接入”，不会伪造成功。接入新平台时必须补齐 `content-factory` 适配器、真实录入流程及发布成功证据。
 
 支持 dry-run 自测：
 
 ```powershell
-npm --prefix C:\Users\Administrator\Documents\content-factory run collector:publish -- --dir C:\Users\Administrator\Desktop\main-doc\<编号>\new --dry-run
+npm --prefix C:\Users\Administrator\Documents\content-factory run collector:publish -- --dir C:\Users\Administrator\Desktop\main-doc\<编号>\platforms\<平台> --platform <平台> --dry-run
 ```
 
 ## 自测

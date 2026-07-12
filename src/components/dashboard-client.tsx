@@ -38,6 +38,7 @@ import {
 import type { ColumnsType } from "antd/es/table";
 import type { UploadChangeParam } from "antd/es/upload";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { platformDefinitions } from "@/lib/platforms";
 import type { CollectorItem, ItemStatus } from "@/lib/types";
 
 type SystemStatus = {
@@ -91,12 +92,9 @@ const statusColors: Record<ItemStatus, string> = {
   failed: "red",
 };
 
-const platformLabels: Record<string, string> = {
-  wechat: "微信公众号",
-  weixin: "微信公众号",
-  toutiao: "头条号",
-  baijiahao: "百家号",
-};
+const platformLabels: Record<string, string> = Object.fromEntries(
+  platformDefinitions.map((platform) => [platform.id, platform.label]),
+);
 
 export function DashboardClient() {
   const { message, modal } = App.useApp();
@@ -354,7 +352,7 @@ export function DashboardClient() {
           <Button size="small" onClick={() => generateImage(item)} disabled={!item.imagePrompt}>
             生图
           </Button>
-          <Button size="small" type="primary" onClick={() => openPublishPlan(item)} disabled={!item.newDir}>
+          <Button size="small" type="primary" onClick={() => openPublishPlan(item)} disabled={!hasPublishArtifacts(item)}>
             发布
           </Button>
           <Button size="small" danger icon={<DeleteOutlined />} onClick={() => deleteItem(item)} />
@@ -430,7 +428,7 @@ export function DashboardClient() {
                 </Flex>
                 <Space wrap size={6} className="mobileActions">
                   <Button size="small" onClick={() => setOutputItem(item)}>输出源</Button>
-                  <Button size="small" type="primary" onClick={() => openPublishPlan(item)} disabled={!item.newDir}>发布</Button>
+                  <Button size="small" type="primary" onClick={() => openPublishPlan(item)} disabled={!hasPublishArtifacts(item)}>发布</Button>
                 </Space>
               </Card>
             ))}
@@ -588,6 +586,13 @@ function OutputSourceModal({
   onClose: () => void;
   onCopy: (value: string, label: string) => Promise<void>;
 }) {
+  const platformArtifacts = item
+    ? platformDefinitions.flatMap((platform) => {
+      const artifact = item.platformArtifacts[platform.id];
+      return artifact ? [{ platform, artifact }] : [];
+    })
+    : [];
+
   return (
     <Modal title={item ? `${formatNumber(item.number)} 输出源` : "输出源"} open={Boolean(item)} onCancel={onClose} footer={null} width={820}>
       {item ? (
@@ -599,16 +604,48 @@ function OutputSourceModal({
             <Descriptions.Item label="原产物目录">
               <PathValue value={item.oldDir} label="原产物目录" onCopy={onCopy} />
             </Descriptions.Item>
-            <Descriptions.Item label="新产物目录">
-              <PathValue value={item.newDir} label="新产物目录" onCopy={onCopy} />
-            </Descriptions.Item>
-            <Descriptions.Item label="新文章">
-              <PathValue value={item.newMarkdownPath} label="新文章路径" onCopy={onCopy} />
-            </Descriptions.Item>
-            <Descriptions.Item label="封面图片">
-              <PathValue value={item.generatedImagePath} label="封面图片路径" onCopy={onCopy} />
-            </Descriptions.Item>
+            {platformArtifacts.length === 0 ? (
+              <>
+                <Descriptions.Item label="历史新产物目录">
+                  <PathValue value={item.newDir} label="历史新产物目录" onCopy={onCopy} />
+                </Descriptions.Item>
+                <Descriptions.Item label="历史新文章">
+                  <PathValue value={item.newMarkdownPath} label="历史新文章路径" onCopy={onCopy} />
+                </Descriptions.Item>
+                <Descriptions.Item label="历史封面图片">
+                  <PathValue value={item.generatedImagePath} label="历史封面图片路径" onCopy={onCopy} />
+                </Descriptions.Item>
+              </>
+            ) : null}
           </Descriptions>
+
+          <Card size="small" title="平台产物">
+            {platformArtifacts.length ? (
+              <Space orientation="vertical" size={12} className="fullWidth">
+                {platformArtifacts.map(({ platform, artifact }) => (
+                  <Descriptions key={platform.id} bordered size="small" column={1} title={platform.label}>
+                    <Descriptions.Item label="平台">{platform.label}</Descriptions.Item>
+                    <Descriptions.Item label="目录">
+                      <PathValue value={artifact.dir} label={`${platform.label}目录`} onCopy={onCopy} />
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Markdown">
+                      <PathValue value={artifact.markdownPath} label={`${platform.label} Markdown`} onCopy={onCopy} />
+                    </Descriptions.Item>
+                    <Descriptions.Item label="封面">
+                      <PathValue value={artifact.coverImagePath} label={`${platform.label}封面`} onCopy={onCopy} />
+                    </Descriptions.Item>
+                    <Descriptions.Item label="生成状态"><Tag>{artifact.generationStatus}</Tag></Descriptions.Item>
+                    <Descriptions.Item label="发布状态"><Tag>{artifact.publishStatus}</Tag></Descriptions.Item>
+                    <Descriptions.Item label="错误">
+                      <Text type={artifact.errorMessage ? "danger" : "secondary"}>{artifact.errorMessage || "暂无"}</Text>
+                    </Descriptions.Item>
+                  </Descriptions>
+                ))}
+              </Space>
+            ) : (
+              <Text type="secondary">历史记录尚无平台独立产物。</Text>
+            )}
+          </Card>
 
           <Card size="small" title="发布输出">
             {item.publishResults?.length ? (
@@ -644,6 +681,10 @@ function PathValue({ value, label, onCopy }: { value: string; label: string; onC
       </Button>
     </Flex>
   );
+}
+
+function hasPublishArtifacts(item: CollectorItem) {
+  return Boolean(item.newDir || Object.keys(item.platformArtifacts).length);
 }
 
 function StatCard({ title, value, icon, highlight = false }: { title: string; value: number; icon: ReactNode; highlight?: boolean }) {
