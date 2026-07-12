@@ -19,6 +19,7 @@
     "automation:once": "tsx scripts/automation-worker.ts --once",
     "automation:drain": "tsx scripts/automation-worker.ts --drain",
     "automation:self-test": "tsx scripts/automation-worker.ts --once --self-test",
+    "skills:self-test": "tsx scripts/content-skills-self-test.ts",
     "migrate": "tsx scripts/migrate-records.ts",
     "tunnel": "cloudflared tunnel --url http://localhost:3000",
     "typecheck": "tsc --noEmit",

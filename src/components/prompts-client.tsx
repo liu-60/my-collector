@@ -1,8 +1,9 @@
 "use client";
 
 import { ReloadOutlined, SaveOutlined } from "@ant-design/icons";
-import { App, Button, Card, Flex, Input, InputNumber, Space, Spin, Tabs, Tag, Typography } from "antd";
+import { App, Button, Card, Flex, Input, InputNumber, Select, Space, Spin, Tabs, Tag, Typography } from "antd";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ContentSkillSummary } from "@/lib/content-skills";
 import { platformDefinitions, type PlatformId } from "@/lib/platforms";
 import type { PlatformPromptLibrary, PromptKey } from "@/lib/prompt";
 
@@ -16,6 +17,7 @@ const promptDefinitions: Array<{ key: PromptKey; name: string; description: stri
 export function PromptsClient() {
   const { message } = App.useApp();
   const [prompts, setPrompts] = useState<PlatformPromptLibrary | null>(null);
+  const [skills, setSkills] = useState<ContentSkillSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -23,8 +25,9 @@ export function PromptsClient() {
     setLoading(true);
     const response = await fetch("/api/prompts", { cache: "no-store" });
     if (!response.ok) throw new Error("提示词库加载失败");
-    const body = (await response.json()) as { prompts: PlatformPromptLibrary };
+    const body = (await response.json()) as { prompts: PlatformPromptLibrary; skills: ContentSkillSummary[] };
     setPrompts(body.prompts);
+    setSkills(body.skills);
     setLoading(false);
   }, []);
 
@@ -38,11 +41,33 @@ export function PromptsClient() {
   const platformTabs = useMemo(() => {
     if (!prompts) return [];
 
-    return platformDefinitions.map((platform) => ({
+    return platformDefinitions.map((platform) => {
+      const platformSkills = skills.filter((skill) => skill.platforms.includes(platform.id));
+      return {
       key: platform.id,
       label: platform.label,
       children: (
         <Card className="editorCard">
+          <Flex vertical gap={8} className="editorMeta">
+            <div>
+              <Text strong>内容 Skills</Text>
+              <Paragraph type="secondary" className="compactParagraph">
+                可装载、卸载或叠加该平台的内容规则；执行顺序由 Skill 优先级确定。
+              </Paragraph>
+            </div>
+            <Select
+              mode="multiple"
+              allowClear
+              value={prompts[platform.id].skillIds}
+              placeholder={platformSkills.length ? "选择要装载的 Skills" : "当前没有适配该平台的 Skill"}
+              options={platformSkills.map((skill) => ({
+                value: skill.id,
+                label: `${skill.name}（${skill.id}）`,
+              }))}
+              onChange={(skillIds) => updateSkillIds(platform.id, skillIds)}
+              disabled={platformSkills.length === 0}
+            />
+          </Flex>
           <Tabs
             destroyOnHidden={false}
             items={promptDefinitions.map((definition) => ({
@@ -84,8 +109,9 @@ export function PromptsClient() {
           </Flex>
         </Card>
       ),
-    }));
-  }, [prompts]);
+    };
+    });
+  }, [prompts, skills]);
 
   function updatePrompt(platform: PlatformId, key: PromptKey, content: string) {
     setPrompts((current) => current ? {
@@ -98,6 +124,13 @@ export function PromptsClient() {
     setPrompts((current) => current ? {
       ...current,
       [platform]: { ...current[platform], polishLevel },
+    } : current);
+  }
+
+  function updateSkillIds(platform: PlatformId, skillIds: string[]) {
+    setPrompts((current) => current ? {
+      ...current,
+      [platform]: { ...current[platform], skillIds },
     } : current);
   }
 
@@ -126,7 +159,7 @@ export function PromptsClient() {
       <Flex justify="space-between" align="center" gap={16} className="pageHeader">
         <div>
           <Title level={1}>提示词模块</Title>
-          <Text type="secondary">按平台独立管理文章生成、格式修复和润色程度。</Text>
+          <Text type="secondary">按平台独立管理角色提示词、内容 Skills、格式修复和润色程度。</Text>
         </div>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={() => loadPrompts()} loading={loading}>刷新</Button>

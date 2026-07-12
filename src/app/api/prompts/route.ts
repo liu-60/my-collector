@@ -1,10 +1,15 @@
 import { NextResponse } from "next/server";
+import { listContentSkillSummaries } from "@/lib/content-skills";
 import { getPromptLibrary, setPlatformPromptLibrary } from "@/lib/prompt";
 
 export const runtime = "nodejs";
 
 export async function GET() {
-  return NextResponse.json({ prompts: await getPromptLibrary() });
+  const [prompts, skills] = await Promise.all([
+    getPromptLibrary(),
+    listContentSkillSummaries(),
+  ]);
+  return NextResponse.json({ prompts, skills });
 }
 
 export async function PUT(request: Request) {

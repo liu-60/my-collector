@@ -1,10 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getAppConfig } from "./app-config";
+import type { ContentOutputFormat } from "./content-skills";
 import { saveLlmLog } from "./llm-logs";
 import { safeFileName } from "./paths";
 import type { PlatformId } from "./platforms";
-import { composeArticleSystemPrompt, getPlatformPrompt } from "./prompt";
+import { composeArticleSystemPrompt, getPlatformPromptContext } from "./prompt";
 import { systemPostJson } from "./system-http";
 
 type ChatCompletionResponse = {
@@ -25,6 +26,8 @@ export type GeneratedArticle = {
   markdown: string;
   markdownPath: string;
   imagePrompt: string;
+  // Optional for backward-compatible test and extension injectors; the built-in generator always sets it.
+  contentFormat?: ContentOutputFormat;
 };
 
 export type GeneratedPlatformTitles = {
@@ -73,13 +76,13 @@ export async function generateArticleWithCompletion(
   input: ArticleGenerationInput,
   complete: CompleteArticle,
 ) {
-  const prompt = await getPlatformPrompt(input.platform);
+  const { prompt, skills, outputFormat } = await getPlatformPromptContext(input.platform);
   await fs.mkdir(input.outputDir, { recursive: true });
 
   const combinedContent = await complete([
     {
       role: "system",
-      content: composeArticleSystemPrompt(prompt),
+      content: composeArticleSystemPrompt(prompt, skills),
     },
     {
       role: "user",
@@ -93,14 +96,19 @@ export async function generateArticleWithCompletion(
   });
   const markdown = parsed.markdown;
   const title = normalizeTitle(extractTitle(markdown));
-  const markdownPath = path.join(input.outputDir, `${safeFileName(title)}.md`);
-  await fs.writeFile(markdownPath, normalizeMarkdownTitle(markdown, title).trim() + "\n", "utf8");
+  const extension = outputFormat === "plain_text" ? ".txt" : ".md";
+  const markdownPath = path.join(input.outputDir, `${safeFileName(title)}${extension}`);
+  const content = outputFormat === "plain_text"
+    ? markdown.trim()
+    : normalizeMarkdownTitle(markdown, title).trim();
+  await fs.writeFile(markdownPath, content + "\n", "utf8");
 
   return {
     title,
     markdown,
     markdownPath,
     imagePrompt: parsed.imagePrompt,
+    contentFormat: outputFormat,
   } satisfies GeneratedArticle;
 }
 

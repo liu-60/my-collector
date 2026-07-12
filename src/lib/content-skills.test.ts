@@ -30,9 +30,16 @@ test("discovers skills from directories and sorts them by priority then id", asy
     });
 
     const skills = await discoverContentSkills({ rootDir: root });
+    const loaded = await loadPlatformContentSkills({
+      platform: "wechat",
+      skillIds: ["later", "second", "first"],
+      rootDir: root,
+    });
 
     assert.deepEqual(skills.map((skill) => skill.manifest.id), ["first", "second", "later"]);
     assert.deepEqual(skills.map((skill) => skill.instructions), ["FIRST_SKILL", "SECOND_SKILL", "LATER_SKILL"]);
+    assert.deepEqual(loaded.skills.map((skill) => skill.manifest.id), ["first", "second", "later"]);
+    assert.equal(loaded.outputFormat, "markdown");
   });
 });
 

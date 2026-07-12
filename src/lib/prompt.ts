@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  loadPlatformContentSkills,
+  renderContentSkillsPrompt,
+  type ContentSkill,
+} from "./content-skills";
 import { getRedisClient } from "./redis";
 import { platformIdSchema, type PlatformId } from "./platforms";
 
@@ -20,6 +25,15 @@ export const platformPromptSetSchema = z.object({
   article_format: z.string(),
   article_repair: z.string(),
   polishLevel: z.number().finite().min(0).max(1),
+  skillIds: z.array(z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)).superRefine((ids, context) => {
+    const seen = new Set<string>();
+    ids.forEach((id, index) => {
+      if (seen.has(id)) {
+        context.addIssue({ code: "custom", message: `Skill ID 重复：${id}`, path: [index] });
+      }
+      seen.add(id);
+    });
+  }).default([]),
 }).strict();
 
 export const platformPromptLibrarySchema = z.object({
@@ -75,6 +89,7 @@ Markdown 正文
 50 字以内中文封面生成提示词
 </IMAGE_PROMPT>`,
     polishLevel: 0.7,
+    skillIds: ["wechat-gzh-compatible-article"],
   },
   toutiao: {
     article_main: `你是头条号中文信息流作者。根据参考内容写一篇事实清楚、节奏紧凑的中文资讯评论文章。
@@ -83,6 +98,7 @@ Markdown 正文
 <ARTICLE> 内输出适合信息流阅读的标题、正文与小标题；<IMAGE_PROMPT> 内输出 50 字以内的中文信息流封面提示词。两个标签必须成对闭合，不要输出标签外文字。`,
     article_repair: `仅修复头条号草稿的标签结构，保留原文事实与措辞。严格返回闭合的 <ARTICLE>Markdown 正文</ARTICLE> 和 <IMAGE_PROMPT>中文封面提示词</IMAGE_PROMPT>。`,
     polishLevel: 0.65,
+    skillIds: [],
   },
   baijiahao: {
     article_main: `你是百家号中文信息流编辑。围绕参考材料写一篇脉络完整、信息密度高的中文文章，先概括事件，再解释原因、相关方和实际影响。
@@ -91,14 +107,16 @@ Markdown 正文
 把完整的信息流文章放入 <ARTICLE> 与 </ARTICLE>，把 50 字以内、主体明确的中文封面提示词放入 <IMAGE_PROMPT> 与 </IMAGE_PROMPT>。标签外不得有解释。`,
     article_repair: `你是百家号格式校对器，只整理标签，不润色内容。输出且仅输出 <ARTICLE>Markdown 正文</ARTICLE> 与 <IMAGE_PROMPT>中文封面提示词</IMAGE_PROMPT>。`,
     polishLevel: 0.55,
+    skillIds: [],
   },
   xiaohongshu: {
-    article_main: `你是小红书生活方式笔记作者。把参考内容改写成真实、有体验感、便于收藏的中文笔记，用自然口语分享重点、感受与可执行建议。
-结构短而清楚，适量使用 emoji，结尾给出贴合内容的话题标签；不得伪造亲历、效果或数据。只输出 Markdown 笔记。`,
+    article_main: `你是小红书中文图文笔记编辑。忠于参考内容，用小红书读者易理解的顺序重新组织信息，保留原文最有传播力的情绪、冲突和表达方式。
+笔记必须有清晰钩子、递进逻辑和可带走的判断；不得伪造亲历、效果、数据或引语。只输出纯文本笔记正文。`,
     article_format: `小红书输出约束：
-<ARTICLE> 内放生活化标题、分段笔记和结尾话题标签；<IMAGE_PROMPT> 内放 50 字以内、适合竖版生活方式封面的中文提示词。不要在标签外输出内容。`,
-    article_repair: `仅修复小红书笔记的包装标签，不改写正文、emoji 或话题标签。严格输出 <ARTICLE>笔记正文</ARTICLE> 和 <IMAGE_PROMPT>竖版封面提示词</IMAGE_PROMPT>。`,
-    polishLevel: 0.8,
+<ARTICLE> 内放纯文本标题与分段笔记，不使用 Markdown 或 HTML；<IMAGE_PROMPT> 内放 50 字以内、适合竖版图文首图的中文提示词。不要在标签外输出内容。`,
+    article_repair: `仅修复小红书笔记的包装标签，不改写正文。严格输出 <ARTICLE>纯文本笔记正文</ARTICLE> 和 <IMAGE_PROMPT>竖版首图提示词</IMAGE_PROMPT>。`,
+    polishLevel: 0.1,
+    skillIds: ["xiaohongshu-mobile-note"],
   },
   bilibili: {
     article_main: `你是哔哩哔哩视频社区专栏作者。根据参考内容写一篇面向年轻技术爱好者的中文专栏，开场点题，用清晰分段解释背景、原理、争议和你的判断。
@@ -107,6 +125,7 @@ Markdown 正文
 将带标题和分节的社区专栏放入 <ARTICLE> 标签；将 50 字以内、适合视频社区专栏头图的中文提示词放入 <IMAGE_PROMPT> 标签。标签必须闭合，外部不加说明。`,
     article_repair: `只校正哔哩哔哩专栏的 ARTICLE 与 IMAGE_PROMPT 标签，正文原样保留。仅返回 <ARTICLE>Markdown 专栏</ARTICLE> 和 <IMAGE_PROMPT>专栏头图提示词</IMAGE_PROMPT>。`,
     polishLevel: 0.7,
+    skillIds: [],
   },
   x: {
     article_main: `你是 X 平台中文内容编辑。把参考材料压缩成精炼短帖；内容较多时写成编号线程，每帖只表达一个要点，首帖先给核心事实或判断。
@@ -115,6 +134,7 @@ Markdown 正文
 把短帖或编号线程放入 <ARTICLE> 标签，每帖保持精炼；把 50 字以内的配图提示词放入 <IMAGE_PROMPT> 标签。只输出这两个闭合标签。`,
     article_repair: `仅修复 X 短帖或线程的标签，不扩写、不改写。严格返回 <ARTICLE>短帖或编号线程</ARTICLE> 与 <IMAGE_PROMPT>配图提示词</IMAGE_PROMPT>。`,
     polishLevel: 0.35,
+    skillIds: [],
   },
 };
 
@@ -139,12 +159,32 @@ export const DEFAULT_PROMPTS: PromptLibrary = {
   },
 };
 
-export function composeArticleSystemPrompt(prompt: PlatformPromptSet) {
+export function composeArticleSystemPrompt(prompt: PlatformPromptSet, skills: ContentSkill[] = []) {
   return [
     prompt.article_main,
+    renderContentSkillsPrompt(skills),
     prompt.article_format,
     `润色程度：${prompt.polishLevel}。0 表示尽量保持原文；1 表示可在事实范围内加入鲜明判断；不得虚构。`,
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
+}
+
+export function hydratePlatformPromptLibrary(input: unknown): PlatformPromptLibrary {
+  const value = input && typeof input === "object" ? input as Record<string, unknown> : {};
+  const hydrated = Object.fromEntries(platformIdSchema.options.map((platform) => {
+    const prompt = value[platform];
+    if (!prompt || typeof prompt !== "object" || Array.isArray(prompt)) {
+      return [platform, prompt];
+    }
+    const promptObject = prompt as Record<string, unknown>;
+    return [platform, {
+      ...promptObject,
+      skillIds: Object.hasOwn(promptObject, "skillIds")
+        ? promptObject.skillIds
+        : [...DEFAULT_PLATFORM_PROMPTS[platform].skillIds],
+    }];
+  }));
+
+  return platformPromptLibrarySchema.parse(hydrated);
 }
 
 export async function getPromptLibrary(): Promise<PlatformPromptLibrary> {
@@ -152,10 +192,10 @@ export async function getPromptLibrary(): Promise<PlatformPromptLibrary> {
   const savedLibrary = await redis.get(PLATFORM_PROMPT_LIBRARY_KEY);
 
   if (savedLibrary) {
-    return platformPromptLibrarySchema.parse(JSON.parse(savedLibrary));
+    return hydratePlatformPromptLibrary(JSON.parse(savedLibrary));
   }
 
-  const library = platformPromptLibrarySchema.parse(DEFAULT_PLATFORM_PROMPTS);
+  const library = hydratePlatformPromptLibrary(DEFAULT_PLATFORM_PROMPTS);
   const legacyLibrary = await redis.get(LEGACY_PROMPT_LIBRARY_KEY);
   const legacyPrompt = await redis.get(PROMPT_KEY);
 
@@ -175,8 +215,26 @@ export async function getPlatformPrompt(platform: PlatformId): Promise<PlatformP
   return (await getPromptLibrary())[platformId];
 }
 
+export async function getPlatformPromptContext(platform: PlatformId) {
+  const platformId = platformIdSchema.parse(platform);
+  const prompt = await getPlatformPrompt(platformId);
+  const loaded = await loadPlatformContentSkills({
+    platform: platformId,
+    skillIds: prompt.skillIds,
+    fallbackOutputFormat: platformId === "xiaohongshu" ? "plain_text" : "markdown",
+  });
+
+  return { prompt, ...loaded };
+}
+
 export async function setPlatformPromptLibrary(input: unknown) {
-  const library = platformPromptLibrarySchema.parse(input);
+  const library = hydratePlatformPromptLibrary(input);
+  for (const platform of platformIdSchema.options) {
+    await loadPlatformContentSkills({
+      platform,
+      skillIds: library[platform].skillIds,
+    });
+  }
   const redis = await getRedisClient();
   await redis.set(PLATFORM_PROMPT_LIBRARY_KEY, JSON.stringify(library));
   return library;

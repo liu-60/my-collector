@@ -9,6 +9,7 @@ import {
   MenuUnfoldOutlined,
   ProfileOutlined,
   SettingOutlined,
+  ToolOutlined,
 } from "@ant-design/icons";
 import { Button, Drawer, Grid, Layout, Menu } from "antd";
 import type { MenuProps } from "antd";
@@ -21,6 +22,7 @@ const { useBreakpoint } = Grid;
 const navItems: MenuProps["items"] = [
   { key: "/dashboard", icon: <AppstoreOutlined />, label: "采集看板" },
   { key: "/prompts", icon: <ProfileOutlined />, label: "提示词模块" },
+  { key: "/skills", icon: <ToolOutlined />, label: "Skills 模块" },
   { key: "/logs", icon: <FileTextOutlined />, label: "日志模块" },
   { key: "/settings", icon: <SettingOutlined />, label: "系统设置" },
 ];
@@ -48,6 +50,7 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
 
   const selectedKey = useMemo(() => {
     if (pathname.startsWith("/prompts")) return "/prompts";
+    if (pathname.startsWith("/skills")) return "/skills";
     if (pathname.startsWith("/logs")) return "/logs";
     if (pathname.startsWith("/settings")) return "/settings";
     return "/dashboard";

@@ -67,12 +67,14 @@ test("article generation and repair use only the requested platform prompts", as
     article_format: "X_FORMAT_ONLY",
     article_repair: "X_REPAIR_ONLY",
     polishLevel: 0.25,
+    skillIds: [],
   };
   library.wechat = {
     article_main: "WECHAT_MAIN_FORBIDDEN",
     article_format: "WECHAT_FORMAT_FORBIDDEN",
     article_repair: "WECHAT_REPAIR_FORBIDDEN",
     polishLevel: 0.95,
+    skillIds: [],
   };
 
   await withFakeRedis(async () => {
@@ -107,6 +109,94 @@ test("article generation and repair use only the requested platform prompts", as
       assertXGenerationSystem(repairMessages[0][0].content);
       assert.equal(repairMessages[1][0].content, "X_REPAIR_ONLY");
       assert.doesNotMatch(repairMessages[1][0].content, /WECHAT_|0\.95/);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("Xiaohongshu loads only its skill and writes a plain-text material", async () => {
+  await withFakeRedis(async () => {
+    await setPlatformPromptLibrary(structuredClone(DEFAULT_PLATFORM_PROMPTS));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-xhs-skill-"));
+
+    try {
+      const calls: Array<Array<{ role: "system" | "user"; content: string }>> = [];
+      const result = await generateArticleWithCompletion(
+        { sourceMarkdown: "# 来源\n\n来源事实", platform: "xiaohongshu", outputDir: root },
+        async (messages) => {
+          calls.push(messages);
+          return "<ARTICLE>\n这件事真正值得关注的地方\n\n「先说结论」\n这不是热闹，而是规则正在变化。\n</ARTICLE>\n<IMAGE_PROMPT>红黑高对比竖版知识卡片</IMAGE_PROMPT>";
+        },
+      );
+
+      assert.equal(calls.length, 1);
+      assert.match(calls[0][0].content, /CONTENT_SKILL id="xiaohongshu-mobile-note"/);
+      assert.match(calls[0][0].content, /禁止 Markdown/);
+      assert.doesNotMatch(calls[0][0].content, /wechat-gzh-compatible-article|公众号兼容文章 Skill/);
+      assert.match(calls[0][0].content, /润色程度：0\.1/);
+      assert.equal(result.contentFormat, "plain_text");
+      assert.match(result.markdownPath, /\.txt$/);
+      assert.equal(
+        await fs.readFile(result.markdownPath, "utf8"),
+        "这件事真正值得关注的地方\n\n「先说结论」\n这不是热闹，而是规则正在变化。\n",
+      );
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("WeChat loads only its skill, keeps Markdown output, and excludes skills from repair", async () => {
+  await withFakeRedis(async () => {
+    await setPlatformPromptLibrary(structuredClone(DEFAULT_PLATFORM_PROMPTS));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-wechat-skill-"));
+
+    try {
+      const calls: Array<Array<{ role: "system" | "user"; content: string }>> = [];
+      const result = await generateArticleWithCompletion(
+        { sourceMarkdown: "# 来源\n\n来源事实", platform: "wechat", outputDir: root },
+        async (messages) => {
+          calls.push(messages);
+          return calls.length === 1
+            ? "标签缺失"
+            : "<ARTICLE>\n公众号能力升级\n\n## 核心变化\n\n正文\n</ARTICLE>\n<IMAGE_PROMPT>科技感公众号封面</IMAGE_PROMPT>";
+        },
+      );
+
+      assert.match(calls[0][0].content, /CONTENT_SKILL id="wechat-gzh-compatible-article"/);
+      assert.doesNotMatch(calls[0][0].content, /xiaohongshu-mobile-note|小红书移动端笔记 Skill/);
+      assert.equal(calls[1][0].content, DEFAULT_PLATFORM_PROMPTS.wechat.article_repair);
+      assert.doesNotMatch(calls[1][0].content, /CONTENT_SKILL/);
+      assert.equal(result.contentFormat, "markdown");
+      assert.match(result.markdownPath, /\.md$/);
+      assert.match(await fs.readFile(result.markdownPath, "utf8"), /^# 公众号能力升级\n/);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("an explicitly unloaded Xiaohongshu skill stays unloaded while the platform material remains plain text", async () => {
+  await withFakeRedis(async () => {
+    const library = structuredClone(DEFAULT_PLATFORM_PROMPTS);
+    library.xiaohongshu.skillIds = [];
+    await setPlatformPromptLibrary(library);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-xhs-no-skill-"));
+
+    try {
+      let system = "";
+      const result = await generateArticleWithCompletion(
+        { sourceMarkdown: "# 来源", platform: "xiaohongshu", outputDir: root },
+        async (messages) => {
+          system = messages[0].content;
+          return "<ARTICLE>\n卸载后的纯文本标题\n\n正文\n</ARTICLE>\n<IMAGE_PROMPT>竖版封面</IMAGE_PROMPT>";
+        },
+      );
+
+      assert.doesNotMatch(system, /CONTENT_SKILL/);
+      assert.equal(result.contentFormat, "plain_text");
+      assert.match(result.markdownPath, /\.txt$/);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
