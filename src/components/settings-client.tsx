@@ -25,7 +25,7 @@ import {
 } from "antd";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { PublicAppConfig } from "@/lib/app-config";
-import { platformDefinitions } from "@/lib/platforms";
+import { orderPublishPlatforms, platformDefinitions } from "@/lib/platforms";
 
 const { Paragraph, Text, Title } = Typography;
 
@@ -34,10 +34,11 @@ type SettingsFormValues = Omit<PublicAppConfig, "llmApiKeyConfigured" | "imageAp
   imageApiKey?: string;
 };
 
-const publishPlatformOptions = platformDefinitions.map((platform) => ({
-  label: platform.label,
-  value: platform.id,
-}));
+const platformDefinitionById = new Map(platformDefinitions.map((platform) => [platform.id, platform]));
+const publishPlatformOptions = orderPublishPlatforms(platformDefinitions.map((platform) => platform.id)).map((id) => {
+  const platform = platformDefinitionById.get(id)!;
+  return { label: platform.label, value: platform.id };
+});
 
 export function SettingsClient() {
   const { message } = App.useApp();
