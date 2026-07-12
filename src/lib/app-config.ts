@@ -1,18 +1,22 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import {
+  orderPublishPlatforms as orderPlatformIds,
+  platformDefinitions,
+  platformIdSchema,
+  type PlatformId,
+} from "./platforms";
 import { getRedisClient } from "./redis";
 
 const CONFIG_KEY = "collector:config";
 
-export const supportedPublishPlatforms = [
-  { value: "wechat", label: "微信公众号" },
-  { value: "toutiao", label: "头条号" },
-  { value: "baijiahao", label: "百家号" },
-] as const;
+export const supportedPublishPlatforms = orderPlatformIds(platformDefinitions.map(({ id }) => id)).map((id) => {
+  const definition = platformDefinitions.find((platform) => platform.id === id)!;
+  return { value: definition.id, label: definition.label };
+});
 
-const supportedPublishPlatformValues = supportedPublishPlatforms.map((platform) => platform.value) as readonly string[];
-const wechatPublishPlatforms = new Set(["wechat", "weixin"]);
+const supportedPublishPlatformValues = new Set<PlatformId>(supportedPublishPlatforms.map((platform) => platform.value));
 
 export const appConfigSchema = z.object({
   llmApiBaseUrl: z.string().url(),
@@ -44,7 +48,8 @@ export async function getAppConfig(): Promise<AppConfig> {
   const saved = await redis.get(CONFIG_KEY);
   const parsed = saved ? JSON.parse(saved) : {};
   const config = appConfigSchema.parse({ ...defaultConfig(), ...parsed });
-  const publishPlatforms = orderPublishPlatforms(config.publishPlatforms);
+  const orderedPlatforms = orderPublishPlatforms(config.publishPlatforms);
+  const publishPlatforms = orderedPlatforms.length ? orderedPlatforms : ["wechat"];
   return {
     ...config,
     publishPlatform: publishPlatforms[0],
@@ -73,7 +78,7 @@ export async function updateAppConfig(input: Partial<AppConfig>) {
   const current = await getAppConfig();
   const next = appConfigSchema.parse({
     ...current,
-    ...normalizePublishPlatforms(input),
+    ...normalizePublishPlatformsForTest(input),
     ...stripEmptySecret(input, "llmApiKey"),
     ...stripEmptySecret(input, "imageApiKey"),
   });
@@ -82,7 +87,7 @@ export async function updateAppConfig(input: Partial<AppConfig>) {
   return next;
 }
 
-function normalizePublishPlatforms(input: Partial<AppConfig>) {
+export function normalizePublishPlatformsForTest(input: Partial<AppConfig>) {
   if (!("publishPlatforms" in input) && !("publishPlatform" in input)) {
     return input;
   }
@@ -93,7 +98,7 @@ function normalizePublishPlatforms(input: Partial<AppConfig>) {
       ? [input.publishPlatform]
       : [];
   const filtered = orderPublishPlatforms(
-    publishPlatforms.filter((platform) => supportedPublishPlatformValues.includes(platform)),
+    publishPlatforms.filter((platform): platform is PlatformId => supportedPublishPlatformValues.has(platform as PlatformId)),
   );
 
   return {
@@ -146,21 +151,17 @@ function parsePublishPlatforms(value = "") {
   const parsed = value
     .split(",")
     .map((platform) => platform.trim())
-    .filter((platform) => supportedPublishPlatformValues.includes(platform));
+    .filter((platform): platform is PlatformId => supportedPublishPlatformValues.has(platform as PlatformId));
 
   return orderPublishPlatforms(parsed.length ? parsed : ["wechat", "toutiao", "baijiahao"]);
 }
 
 export function orderPublishPlatforms(platforms: string[]) {
-  const seen = new Set<string>();
-  const unique = platforms.filter((platform) => {
-    if (seen.has(platform)) return false;
-    seen.add(platform);
-    return true;
+  const supported = platforms.flatMap((platform) => {
+    const parsed = platformIdSchema.safeParse(platform);
+    return parsed.success ? [parsed.data] : [];
   });
-  const regular = unique.filter((platform) => !wechatPublishPlatforms.has(platform));
-  const wechat = unique.filter((platform) => wechatPublishPlatforms.has(platform));
-  return [...regular, ...wechat];
+  return orderPlatformIds(supported);
 }
 
 function pathExists(value: string) {

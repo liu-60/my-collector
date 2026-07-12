@@ -1,26 +1,29 @@
 "use client";
 
 import { ReloadOutlined, SaveOutlined } from "@ant-design/icons";
-import { App, Button, Card, Flex, Input, Space, Spin, Tabs, Tag, Typography } from "antd";
+import { App, Button, Card, Flex, Input, InputNumber, Space, Spin, Tabs, Tag, Typography } from "antd";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { PromptKey, PromptLibrary } from "@/lib/prompt";
+import { platformDefinitions, type PlatformId } from "@/lib/platforms";
+import type { PlatformPromptLibrary, PromptKey } from "@/lib/prompt";
 
 const { Paragraph, Text, Title } = Typography;
-const promptKeys: PromptKey[] = ["article_main", "article_format", "article_repair"];
+const promptDefinitions: Array<{ key: PromptKey; name: string; description: string }> = [
+  { key: "article_main", name: "文章生成主提示词", description: "定义平台文章的内容、立场和写作风格。" },
+  { key: "article_format", name: "文章输出格式约束", description: "约束正文和封面提示词的输出结构。" },
+  { key: "article_repair", name: "模型输出格式修复提示词", description: "仅在输出格式不合格时修复标签结构。" },
+];
 
 export function PromptsClient() {
   const { message } = App.useApp();
-  const [prompts, setPrompts] = useState<PromptLibrary | null>(null);
+  const [prompts, setPrompts] = useState<PlatformPromptLibrary | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
   const loadPrompts = useCallback(async () => {
     setLoading(true);
     const response = await fetch("/api/prompts", { cache: "no-store" });
-    if (!response.ok) {
-      throw new Error("提示词库加载失败");
-    }
-    const body = (await response.json()) as { prompts: PromptLibrary };
+    if (!response.ok) throw new Error("提示词库加载失败");
+    const body = (await response.json()) as { prompts: PlatformPromptLibrary };
     setPrompts(body.prompts);
     setLoading(false);
   }, []);
@@ -32,49 +35,70 @@ export function PromptsClient() {
     });
   }, [loadPrompts, message]);
 
-  const tabs = useMemo(() => {
+  const platformTabs = useMemo(() => {
     if (!prompts) return [];
 
-    return promptKeys.map((key) => ({
-      key,
-      label: prompts[key].name,
+    return platformDefinitions.map((platform) => ({
+      key: platform.id,
+      label: platform.label,
       children: (
         <Card className="editorCard">
-          <Flex justify="space-between" align="flex-start" gap={16} className="editorHeader">
-            <div>
-              <Title level={3}>{prompts[key].name}</Title>
-              <Paragraph type="secondary">{prompts[key].description}</Paragraph>
-            </div>
-            <Tag color="blue">{key}</Tag>
-          </Flex>
-          <Input.TextArea
-            value={prompts[key].content}
-            onChange={(event) => updatePrompt(key, event.target.value)}
-            autoSize={{ minRows: 14, maxRows: 28 }}
-            spellCheck={false}
+          <Tabs
+            destroyOnHidden={false}
+            items={promptDefinitions.map((definition) => ({
+              key: definition.key,
+              label: definition.name,
+              children: (
+                <>
+                  <Flex justify="space-between" align="flex-start" gap={16} className="editorHeader">
+                    <div>
+                      <Title level={3}>{definition.name}</Title>
+                      <Paragraph type="secondary">{definition.description}</Paragraph>
+                    </div>
+                    <Tag color="blue">{definition.key}</Tag>
+                  </Flex>
+                  <Input.TextArea
+                    value={prompts[platform.id][definition.key]}
+                    onChange={(event) => updatePrompt(platform.id, definition.key, event.target.value)}
+                    autoSize={{ minRows: 14, maxRows: 28 }}
+                    spellCheck={false}
+                  />
+                </>
+              ),
+            }))}
           />
-          <Flex justify="space-between" className="editorMeta">
-            <Text type="secondary">保存后立即用于下一次自动化 LLM 请求。</Text>
-            <Text type="secondary">
-              {prompts[key].updatedAt ? `更新于 ${formatTime(prompts[key].updatedAt)}` : "默认提示词"}
-            </Text>
+          <Flex justify="space-between" align="center" gap={16} className="editorMeta">
+            <div>
+              <Text strong>润色程度</Text>
+              <Paragraph type="secondary" className="compactParagraph">0 尽量保持原文，1 可在事实范围内加入鲜明判断。</Paragraph>
+            </div>
+            <InputNumber
+              min={0}
+              max={1}
+              step={0.1}
+              value={prompts[platform.id].polishLevel}
+              onChange={(value) => {
+                if (value !== null) updatePolishLevel(platform.id, value);
+              }}
+            />
           </Flex>
         </Card>
       ),
     }));
   }, [prompts]);
 
-  function updatePrompt(key: PromptKey, content: string) {
-    setPrompts((current) => {
-      if (!current) return current;
-      return {
-        ...current,
-        [key]: {
-          ...current[key],
-          content,
-        },
-      };
-    });
+  function updatePrompt(platform: PlatformId, key: PromptKey, content: string) {
+    setPrompts((current) => current ? {
+      ...current,
+      [platform]: { ...current[platform], [key]: content },
+    } : current);
+  }
+
+  function updatePolishLevel(platform: PlatformId, polishLevel: number) {
+    setPrompts((current) => current ? {
+      ...current,
+      [platform]: { ...current[platform], polishLevel },
+    } : current);
   }
 
   async function savePrompts() {
@@ -84,14 +108,10 @@ export function PromptsClient() {
       const response = await fetch("/api/prompts", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          prompts: Object.fromEntries(promptKeys.map((key) => [key, prompts[key].content])),
-        }),
+        body: JSON.stringify({ prompts }),
       });
-      const body = (await response.json().catch(() => ({}))) as { prompts?: PromptLibrary; error?: string };
-      if (!response.ok || !body.prompts) {
-        throw new Error(body.error || "提示词库保存失败");
-      }
+      const body = (await response.json().catch(() => ({}))) as { prompts?: PlatformPromptLibrary; error?: string };
+      if (!response.ok || !body.prompts) throw new Error(body.error || "提示词库保存失败");
       setPrompts(body.prompts);
       message.success("提示词库已保存");
     } catch (error) {
@@ -106,38 +126,21 @@ export function PromptsClient() {
       <Flex justify="space-between" align="center" gap={16} className="pageHeader">
         <div>
           <Title level={1}>提示词模块</Title>
-          <Text type="secondary">管理当前系统在请求 LLM 前会使用的全部提示词。</Text>
+          <Text type="secondary">按平台独立管理文章生成、格式修复和润色程度。</Text>
         </div>
         <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => loadPrompts()} loading={loading}>
-            刷新
-          </Button>
-          <Button type="primary" icon={<SaveOutlined />} onClick={savePrompts} loading={saving} disabled={!prompts}>
-            保存
-          </Button>
+          <Button icon={<ReloadOutlined />} onClick={() => loadPrompts()} loading={loading}>刷新</Button>
+          <Button type="primary" icon={<SaveOutlined />} onClick={savePrompts} loading={saving} disabled={!prompts}>保存</Button>
         </Space>
       </Flex>
 
       {loading && !prompts ? (
-        <Card className="sectionCard centerCard">
-          <Spin />
-        </Card>
+        <Card className="sectionCard centerCard"><Spin /></Card>
       ) : (
         <Card className="sectionCard promptLibraryCard">
-          <Tabs items={tabs} destroyOnHidden={false} />
+          <Tabs items={platformTabs} destroyOnHidden={false} />
         </Card>
       )}
     </div>
   );
-}
-
-function formatTime(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(new Date(value));
 }

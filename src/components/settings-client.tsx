@@ -25,6 +25,7 @@ import {
 } from "antd";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { PublicAppConfig } from "@/lib/app-config";
+import { orderPublishPlatforms, platformDefinitions } from "@/lib/platforms";
 
 const { Paragraph, Text, Title } = Typography;
 
@@ -33,11 +34,11 @@ type SettingsFormValues = Omit<PublicAppConfig, "llmApiKeyConfigured" | "imageAp
   imageApiKey?: string;
 };
 
-const publishPlatformOptions = [
-  { label: "微信公众号", value: "wechat" },
-  { label: "头条号", value: "toutiao" },
-  { label: "百家号", value: "baijiahao" },
-];
+const platformDefinitionById = new Map(platformDefinitions.map((platform) => [platform.id, platform]));
+const publishPlatformOptions = orderPublishPlatforms(platformDefinitions.map((platform) => platform.id)).map((id) => {
+  const platform = platformDefinitionById.get(id)!;
+  return { label: platform.label, value: platform.id };
+});
 
 export function SettingsClient() {
   const { message } = App.useApp();
@@ -220,7 +221,7 @@ export function SettingsClient() {
           </Form.Item>
           <Divider />
           <Paragraph type="secondary" className="compactParagraph">
-            点击发布时会按当前勾选的平台串行执行，平台顺序为微信公众号、头条号、百家号。
+            点击发布时会按当前勾选的平台串行执行，微信公众号固定最后；尚未接入录入脚本的平台会明确报错。
           </Paragraph>
         </Card>
 
