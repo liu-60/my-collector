@@ -421,9 +421,9 @@ README 记录新目录、隔离规则和适配器接入要求；.env.example 保
 
 - [ ] **Step 4: 全量验证与提交**
 
-Run: npm test && npm run typecheck && npm --prefix content-factory test && node content-factory/Ltool/scripts/collector-publish.js --help
+Run: npm test && npm run typecheck && npm --prefix content-factory test && node --check content-factory/Ltool/scripts/collector-publish.js
 
-Expected: 全部单测、类型检查和 content-factory 测试通过；帮助正常打印；不同时运行多个 Edge/Ltool 流程。
+Expected: 全部单测、类型检查和 content-factory 测试通过；发布脚本语法检查通过；不启动或并行运行任何 Edge/Ltool 发布流程。
 
 Run: npm run automation:self-test
 
