@@ -344,12 +344,12 @@ export function DashboardClient() {
           <Button size="small" icon={<EyeOutlined />} onClick={() => setOutputItem(item)}>
             输出源
           </Button>
-          <Upload {...uploadProps(item)}>
-            <Button size="small" icon={<UploadOutlined />}>
+          <Upload {...uploadProps(item)} disabled={Object.keys(item.platformArtifacts).length > 0}>
+            <Button size="small" icon={<UploadOutlined />} disabled={Object.keys(item.platformArtifacts).length > 0}>
               图片
             </Button>
           </Upload>
-          <Button size="small" onClick={() => generateImage(item)} disabled={!item.imagePrompt}>
+          <Button size="small" onClick={() => generateImage(item)} disabled={!item.imagePrompt || Object.keys(item.platformArtifacts).length > 0}>
             生图
           </Button>
           <Button size="small" type="primary" onClick={() => openPublishPlan(item)} disabled={!hasPublishArtifacts(item)}>

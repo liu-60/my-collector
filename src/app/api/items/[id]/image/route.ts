@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { NextResponse } from "next/server";
+import { applyImageArtifactPath, resolveImageArtifactTarget } from "@/lib/image-artifact-target";
 import { getCollectorItem, updateCollectorItem } from "@/lib/items";
 import { newDir, safeFileName } from "@/lib/paths";
-import { hasPublishReadyAssets } from "@/lib/publication";
+import { hasPublishReadyAssets, hasPublishReadyPlatformArtifacts } from "@/lib/publication";
 import { getRedisClient } from "@/lib/redis";
 
 export const runtime = "nodejs";
@@ -30,20 +31,26 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: "unsupported image type" }, { status: 400 });
   }
 
-  const itemNewDir = item.newDir || newDir(item.number);
-  await fs.mkdir(itemNewDir, { recursive: true });
+  let target;
+  try {
+    target = resolveImageArtifactTarget(item, new URL(request.url).searchParams.get("platform"));
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "invalid platform" }, { status: 400 });
+  }
+
+  const outputDir = target.kind === "legacy" ? target.dir || newDir(item.number) : target.dir;
+  await fs.mkdir(outputDir, { recursive: true });
   const extension = extensionFor(file.type);
-  const outputPath = path.join(itemNewDir, `${safeFileName(file.name.replace(/\.[^.]+$/, ""))}${extension}`);
+  const outputPath = path.join(outputDir, `${safeFileName(file.name.replace(/\.[^.]+$/, ""))}${extension}`);
   await fs.writeFile(outputPath, Buffer.from(await file.arrayBuffer()));
 
-  item = {
-    ...item,
-    newDir: itemNewDir,
-    artifactUrl: path.dirname(itemNewDir),
-    generatedImagePath: outputPath,
-  };
+  item = applyImageArtifactPath(item, { ...target, dir: outputDir }, outputPath);
+  if (target.kind === "legacy") item = { ...item, artifactUrl: path.dirname(outputDir) };
 
-  if (await hasPublishReadyAssets(item)) {
+  const ready = target.kind === "platform"
+    ? await hasPublishReadyPlatformArtifacts(item, Object.keys(item.platformArtifacts) as Array<keyof typeof item.platformArtifacts>)
+    : await hasPublishReadyAssets(item);
+  if (ready) {
     item = { ...item, status: "pending_publish" };
   }
 

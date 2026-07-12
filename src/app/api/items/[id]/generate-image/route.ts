@@ -1,15 +1,16 @@
 import { NextResponse } from "next/server";
 import { copyLargestImageToCover, findImagesRecursively } from "@/lib/cover-image";
 import { generateImageToDir } from "@/lib/image-generation";
+import { applyImageArtifactPath, resolveImageArtifactTarget } from "@/lib/image-artifact-target";
 import { getCollectorItem, updateCollectorItem } from "@/lib/items";
 import { newDir, oldDir } from "@/lib/paths";
-import { hasPublishReadyAssets } from "@/lib/publication";
+import { hasPublishReadyAssets, hasPublishReadyPlatformArtifacts } from "@/lib/publication";
 import { getRedisClient } from "@/lib/redis";
 import { saveTaskLog } from "@/lib/task-logs";
 
 export const runtime = "nodejs";
 
-export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const redis = await getRedisClient();
   let item = await getCollectorItem(redis, id);
@@ -18,15 +19,22 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
-  if (!item.imagePrompt) {
+  let target;
+  try {
+    target = resolveImageArtifactTarget(item, new URL(request.url).searchParams.get("platform"));
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "invalid platform" }, { status: 400 });
+  }
+
+  if (!target.imagePrompt) {
     return NextResponse.json({ error: "imagePrompt is missing" }, { status: 400 });
   }
 
-  const itemNewDir = item.newDir || newDir(item.number);
+  const itemNewDir = target.kind === "legacy" ? target.dir || newDir(item.number) : target.dir;
   let imagePath = "";
 
   try {
-    imagePath = await generateImageToDir(item.imagePrompt, itemNewDir);
+    imagePath = await generateImageToDir(target.imagePrompt, itemNewDir);
   } catch (error) {
     await saveTaskLog({
       itemId: item.id,
@@ -41,14 +49,15 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     imagePath = await useLargestOldImage(item.id, item.number, item.oldDir || oldDir(item.number), itemNewDir);
   }
 
-  item = {
-    ...item,
-    newDir: itemNewDir,
-    artifactUrl: item.artifactUrl || itemNewDir.replace(/\\new$/, ""),
-    generatedImagePath: imagePath,
-  };
+  item = applyImageArtifactPath(item, { ...target, dir: itemNewDir }, imagePath);
+  if (target.kind === "legacy") {
+    item = { ...item, artifactUrl: item.artifactUrl || itemNewDir.replace(/\\new$/, "") };
+  }
 
-  if (await hasPublishReadyAssets(item)) {
+  const ready = target.kind === "platform"
+    ? await hasPublishReadyPlatformArtifacts(item, Object.keys(item.platformArtifacts) as Array<keyof typeof item.platformArtifacts>)
+    : await hasPublishReadyAssets(item);
+  if (ready) {
     item = { ...item, status: "pending_publish" };
   }
 
