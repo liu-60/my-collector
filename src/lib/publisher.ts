@@ -42,7 +42,8 @@ export type PublishAttemptInfo = {
   platform: string;
   attempt: number;
   maxAttempts: number;
-  status: "started" | "failed" | "retrying" | "success";
+  status: "started" | "retrying" | "failed" | "success";
+  /** @deprecated 自动补发已禁用；该字段仅保留旧调用类型兼容。 */
   retryable?: boolean;
   reason?: string;
 };
@@ -50,10 +51,13 @@ export type PublishAttemptInfo = {
 type PublishOptions = {
   dryRun?: boolean;
   platforms?: string[];
+  /** @deprecated 自动补发已禁用；传入后会被忽略。 */
+  maxAttempts?: number;
+  /** @deprecated 自动补发已禁用；传入后会被忽略。 */
+  retryDelaysMs?: number[];
   onEvent?: (event: PublishLifecycleEvent) => void | Promise<void>;
   onAttempt?: (info: PublishAttemptInfo) => void | Promise<void>;
   onPlatformSuccess?: (result: SuccessfulPublishResult) => void | Promise<void>;
-  maxAttempts?: number;
 };
 
 export class PublishSequenceError extends Error {
@@ -81,60 +85,39 @@ export async function publishWithContentFactoryPlatform(
   options: PublishOptions = {},
 ): Promise<SuccessfulPublishResult> {
   assertPlatformAdapterAvailable(platform);
-  const maxAttempts = options.dryRun ? 1 : Math.max(1, options.maxAttempts ?? 3);
-  return executePublishAttempts({
+  return executePublishOnce({
     platform,
-    maxAttempts,
     onAttempt: options.onAttempt,
     run: () => publishWithContentFactoryPlatformOnce(dir, platform, options),
   });
 }
 
-export async function executePublishAttempts<T>(input: {
+export async function executePublishOnce<T>(input: {
   platform: string;
+  /** @deprecated 自动补发已禁用；传入后会被忽略。 */
   maxAttempts?: number;
+  /** @deprecated 自动补发已禁用；传入后会被忽略。 */
+  retryDelaysMs?: number[];
   onAttempt?: (info: PublishAttemptInfo) => void | Promise<void>;
   run: (attempt: number) => Promise<T>;
-  retryDelaysMs?: number[];
 }) {
-  const maxAttempts = Math.max(1, input.maxAttempts ?? 3);
-  const failures: string[] = [];
-  const failureDetails: string[] = [];
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    await emitPublishAttempt(input.onAttempt, { platform: input.platform, attempt, maxAttempts, status: "started" });
-    try {
-      const result = await input.run(attempt);
-      await emitPublishAttempt(input.onAttempt, { platform: input.platform, attempt, maxAttempts, status: "success" });
-      return result;
-    } catch (error) {
-      const publishError = toContentFactoryPublishError(error);
-      const decision = classifyPublishRetry(publishError);
-      failures.push(`attempt ${attempt}: ${publishError.message}`);
-      if (publishError.details) {
-        failureDetails.push(`attempt ${attempt}:\n${publishError.details}`);
-      }
-      await emitPublishAttempt(input.onAttempt, {
-        platform: input.platform,
-        attempt,
-        maxAttempts,
-        status: attempt < maxAttempts && decision.retryable ? "retrying" : "failed",
-        retryable: decision.retryable,
-        reason: `${decision.reason}: ${publishError.message}`,
-      });
-      if (!decision.retryable || attempt >= maxAttempts) {
-        throw new ContentFactoryPublishError(
-          `${publishError.message}\nPublish attempts: ${failures.join(" | ")}\nRetry decision: ${decision.reason}`,
-          failureDetails.join("\n\n"),
-          publishError.submissionStarted,
-        );
-      }
-      const delays = input.retryDelaysMs || [2_000, 5_000];
-      await delay(delays[Math.min(attempt - 1, delays.length - 1)] || 0);
-    }
+  const attempt = 1;
+  const maxAttempts = 1;
+  await emitPublishAttempt(input.onAttempt, { platform: input.platform, attempt, maxAttempts, status: "started" });
+  try {
+    const result = await input.run(attempt);
+    await emitPublishAttempt(input.onAttempt, { platform: input.platform, attempt, maxAttempts, status: "success" });
+    return result;
+  } catch (error) {
+    await emitPublishAttempt(input.onAttempt, { platform: input.platform, attempt, maxAttempts, status: "failed" });
+    throw toContentFactoryPublishError(error);
   }
+}
 
-  throw new ContentFactoryPublishError(`Publishing ${input.platform} exhausted all attempts.`);
+export const executePublishAttempts = executePublishOnce;
+
+export function classifyPublishRetry(_error: { message: string; details?: string; submissionStarted?: boolean }) {
+  return { retryable: false, reason: "自动补发已禁用；修复问题后由用户重新发起发布" };
 }
 
 async function emitPublishAttempt(
@@ -235,23 +218,6 @@ function assertPlatformAdapterAvailable(platform: string) {
   }
 }
 
-export function classifyPublishRetry(error: { message: string; details?: string; submissionStarted?: boolean }) {
-  const combined = `${error.message}\n${error.details || ""}`;
-  if (error.submissionStarted) {
-    return { retryable: false, reason: "已进入不可逆发布阶段，禁止自动重试以避免重复发文" };
-  }
-  if (/not logged in|login is missing|is not logged in|未登录|登录态|login page/i.test(combined)) {
-    return { retryable: false, reason: "平台登录态缺失，需要用户登录" };
-  }
-  if (/title length|标题.*(?:长度|字)|no cover|no image|无图片|封面.*(?:缺失|不可用)|unsupported platform|specification not found/i.test(combined)) {
-    return { retryable: false, reason: "发布前内容约束未满足，应先修复标题或封面" };
-  }
-  if (/not confirmed|QR may have expired|二维码.*(?:超时|失效)/i.test(combined)) {
-    return { retryable: false, reason: "微信二维码已进入人工确认阶段，禁止自动创建重复二维码" };
-  }
-  return { retryable: true, reason: "不可逆提交前的 Playwright/浏览器异常，可安全补偿" };
-}
-
 function toContentFactoryPublishError(error: unknown) {
   if (error instanceof ContentFactoryPublishError) return error;
   const candidate = error as { message?: string; details?: string; submissionStarted?: boolean };
@@ -260,10 +226,6 @@ function toContentFactoryPublishError(error: unknown) {
     candidate?.details || "",
     Boolean(candidate?.submissionStarted),
   );
-}
-
-function delay(ms: number) {
-  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
 
 export async function publishWithContentFactory(

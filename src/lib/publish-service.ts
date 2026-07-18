@@ -376,7 +376,7 @@ async function notifyTelegramPublishFailure(item: CollectorItem, entries: Publis
       itemNumber: item.number,
       step: "telegram-callback",
       status: "success",
-      message: `已发送发布失败和补偿结果：${entries.map((entry) => entry.platform).join(",")}`,
+      message: `已发送发布失败结果：${entries.map((entry) => entry.platform).join(",")}`,
     });
   } catch (error) {
     await safeSaveTaskLog({
@@ -430,9 +430,7 @@ async function savePublishAttemptLog(item: CollectorItem, info: PublishAttemptIn
       ? "started"
       : info.status === "success"
         ? "success"
-        : info.status === "retrying"
-          ? "info"
-          : "failed",
+        : "failed",
     message: `Attempt ${info.attempt}/${info.maxAttempts} ${info.status}${info.reason ? `: ${info.reason}` : ""}`,
   });
 }

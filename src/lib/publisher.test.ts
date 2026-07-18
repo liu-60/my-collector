@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   classifyPublishRetry,
   executePublishAttempts,
+  executePublishOnce,
   parsePublishLifecycleEvent,
   publishWithContentFactoryPlatform,
   validateSuccessfulPublishResult,
@@ -26,7 +27,7 @@ test("WeChat QR readiness is not accepted as final publish success", () => {
   assert.doesNotThrow(() => validateSuccessfulPublishResult({
     success: true,
     platform: "wechat",
-    postUrl: "https://mp.weixin.qq.com\/s\/confirmed",
+    postUrl: "https://mp.weixin.qq.com/s/confirmed",
     publishStatus: "confirmed",
   }, "wechat"));
 });
@@ -49,45 +50,61 @@ test("ignores malformed or unrelated lifecycle output", () => {
   assert.equal(parsePublishLifecycleEvent("ordinary workflow output"), null);
 });
 
-test("parses irreversible submit markers and classifies safe retries", () => {
+test("parses irreversible submit markers", () => {
   const event = parsePublishLifecycleEvent('COLLECTOR_PUBLISH_EVENT {"type":"platform-submit-started","platform":"toutiao"}');
   assert.equal(event?.type, "platform-submit-started");
-  assert.equal(classifyPublishRetry({ message: "locator.click: Timeout 30000ms" }).retryable, true);
-  assert.equal(classifyPublishRetry({ message: "Not logged in" }).retryable, false);
-  assert.equal(classifyPublishRetry({ message: "page closed", submissionStarted: true }).retryable, false);
 });
 
-test("transient publish failures receive two compensation attempts", async () => {
-  let attempts = 0;
-  const result = await executePublishAttempts({
-    platform: "toutiao",
-    retryDelaysMs: [0, 0],
-    run: async () => {
-      attempts += 1;
-      if (attempts < 3) throw new Error("Target page, context or browser has been closed");
-      return "published";
-    },
-  });
-  assert.equal(result, "published");
-  assert.equal(attempts, 3);
-});
-
-test("an irreversible submit marker disables compensation retries", async () => {
+test("legacy publish helper exports remain single-attempt and never classify an error as retryable", async () => {
   let attempts = 0;
   await assert.rejects(executePublishAttempts({
     platform: "toutiao",
+    maxAttempts: 3,
     retryDelaysMs: [0, 0],
+    run: async () => {
+      attempts += 1;
+      throw new Error("selector timeout");
+    },
+  }), /selector timeout/);
+  assert.equal(attempts, 1);
+  assert.equal(classifyPublishRetry({ message: "selector timeout" }).retryable, false);
+});
+
+test("a platform failure runs the publish automation exactly once", async () => {
+  let attempts = 0;
+  const events: Array<{ platform: string; attempt: number; maxAttempts: number; status: string }> = [];
+  await assert.rejects(executePublishOnce({
+    platform: "toutiao",
+    onAttempt: async (event) => {
+      events.push(event);
+    },
+    run: async () => {
+      attempts += 1;
+      throw new Error("Target page, context or browser has been closed");
+    },
+  }), /Target page, context or browser has been closed/);
+  assert.equal(attempts, 1);
+  assert.deepEqual(events, [
+    { platform: "toutiao", attempt: 1, maxAttempts: 1, status: "started" },
+    { platform: "toutiao", attempt: 1, maxAttempts: 1, status: "failed" },
+  ]);
+});
+
+test("a failure after an irreversible submit marker still runs exactly once", async () => {
+  let attempts = 0;
+  await assert.rejects(executePublishOnce({
+    platform: "toutiao",
     run: async () => {
       attempts += 1;
       throw Object.assign(new Error("success evidence timed out"), { submissionStarted: true });
     },
-  }), /禁止自动重试/);
+  }), /success evidence timed out/);
   assert.equal(attempts, 1);
 });
 
 test("attempt-log callback failures do not block publishing", async () => {
   let attempts = 0;
-  const result = await executePublishAttempts({
+  const result = await executePublishOnce({
     platform: "toutiao",
     onAttempt: async () => {
       throw new Error("task log temporarily unavailable");
@@ -102,20 +119,19 @@ test("attempt-log callback failures do not block publishing", async () => {
   assert.equal(attempts, 1);
 });
 
-test("final retry error retains evidence from every attempt", async () => {
+test("a platform failure retains the single automation evidence without retry wrappers", async () => {
   let attempts = 0;
-  await assert.rejects(executePublishAttempts({
+  await assert.rejects(executePublishOnce({
     platform: "baijiahao",
-    retryDelaysMs: [0, 0],
     run: async () => {
       attempts += 1;
       throw Object.assign(new Error("selector timeout"), { details: `screenshot-attempt-${attempts}.png` });
     },
   }), (error: unknown) => {
+    assert.equal((error as Error).message, "selector timeout");
     const details = (error as { details?: string }).details || "";
-    assert.match(details, /attempt 1.*screenshot-attempt-1\.png/s);
-    assert.match(details, /attempt 2.*screenshot-attempt-2\.png/s);
-    assert.match(details, /attempt 3.*screenshot-attempt-3\.png/s);
+    assert.equal(details, "screenshot-attempt-1.png");
     return true;
   });
+  assert.equal(attempts, 1);
 });

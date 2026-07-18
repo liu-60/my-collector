@@ -38,7 +38,7 @@ export async function recordPublishFailureKnowledge(input: {
     normalizedError,
     resolutionHint: resolutionHint(`${input.message}\n${input.details || ""}`),
     occurrences: (existing?.occurrences || 0) + 1,
-    attemptCount: Math.max(1, [...input.message.matchAll(/attempt\s+\d+:/gi)].length),
+    attemptCount: 1,
     submissionStarted: /不可逆发布阶段|platform-submit-started|final publish confirmation clicked/i.test(`${input.message}\n${input.details || ""}`),
     firstSeenAt: existing?.firstSeenAt || now,
     lastSeenAt: now,
@@ -61,16 +61,11 @@ export function formatPublishFailureNotification(
   itemNumber: number,
   entries: Array<Pick<PublishFailureKnowledge, "platform" | "attemptCount" | "fingerprint" | "resolutionHint" | "lastDetails">>,
 ) {
-  const lines = entries.flatMap((entry) => {
-    const attempts = entry.attemptCount >= 3
-      ? "首次执行和 2 次补偿均未成功"
-      : `已尝试 ${entry.attemptCount} 次`;
-    return [
-      `${entry.platform}: ${attempts}；知识指纹 ${entry.fingerprint}`,
-      `建议：${entry.resolutionHint}`,
-      `证据：${summarizeEvidence(entry.lastDetails)}`,
-    ];
-  });
+  const lines = entries.flatMap((entry) => [
+    `${entry.platform}: 仅执行 1 次，失败后未自动补发；知识指纹 ${entry.fingerprint}`,
+    `建议：${entry.resolutionHint}`,
+    `证据：${summarizeEvidence(entry.lastDetails)}`,
+  ]);
   return [`#${itemNumber} 自动发布失败`, ...lines].join("\n");
 }
 
@@ -98,7 +93,7 @@ function summarizeEvidence(details: string) {
 
 function resolutionHint(message: string) {
   if (/not logged in|login is missing|未登录|登录态/i.test(message)) {
-    return "打开对应平台登录窗口，完成登录并保存 Edge/Ltool 登录态后重试。";
+    return "打开对应平台登录窗口，完成登录并保存 Edge/Ltool 登录态后，再由用户重新发起发布。";
   }
   if (/title length|标题.*(?:长度|字)/i.test(message)) {
     return "调用平台标题 LLM 重新生成：头条/百家号 8-25 字，微信 26-35 字。";
@@ -110,10 +105,10 @@ function resolutionHint(message: string) {
     return "查看失败截图、HTML 和按钮快照；使用 record:publish 录制当前平台最短人工动作并收窄选择器。";
   }
   if (/Target page|context or browser has been closed|extension not connected|timeout|ECONN|socket/i.test(message)) {
-    return "确认 Edge profile 未并发占用、bridge 使用空闲端口；在不可逆提交前按退避策略重试。";
+    return "确认 Edge profile 未并发占用、bridge 使用空闲端口；修复后再由用户重新发起发布。";
   }
   if (/not confirmed|QR|二维码/i.test(message)) {
     return "二维码已进入人工确认阶段，保持浏览器打开并在有效期内扫码；不要自动创建重复发布。";
   }
-  return "先检查结构化失败证据和最后成功步骤；仅在不可逆提交前允许自动补偿。";
+  return "先检查结构化失败证据和最后成功步骤；修复后再由用户重新发起发布。";
 }
