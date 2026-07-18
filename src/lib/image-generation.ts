@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getAppConfig } from "./app-config";
+import type { PlatformId } from "./platforms";
 import { systemDownloadFile, systemPostJson } from "./system-http";
 
 type ImageGenerationResponse = {
@@ -10,7 +11,26 @@ type ImageGenerationResponse = {
   }>;
 };
 
-export async function generateImageToDir(prompt: string, outputDir: string) {
+export type CoverImageOptions = {
+  platform?: PlatformId;
+};
+
+export function resolveCoverImageSpec(platform?: PlatformId) {
+  if (platform === "xiaohongshu") {
+    return { size: "1024x1536", orientation: "portrait" as const };
+  }
+  return { size: "1536x1024", orientation: "landscape" as const };
+}
+
+export function buildCoverImagePrompt(prompt: string, platform?: PlatformId) {
+  const spec = resolveCoverImageSpec(platform);
+  const direction = spec.orientation === "landscape"
+    ? "横版 3:2 文章封面，主体居中并在左右保留安全边距，构图清晰、适合信息流展示；不含文字、水印、Logo 或拼贴边框。"
+    : "竖版 2:3 图文首图，主体清晰、上方留出标题安全区域；不含文字、水印、Logo 或拼贴边框。";
+  return `${prompt.trim()}\n\n画面规格：${direction}`;
+}
+
+export async function generateImageToDir(prompt: string, outputDir: string, options: CoverImageOptions = {}) {
   const config = await getAppConfig();
 
   if (!config.imageGenerationEnabled) {
@@ -23,11 +43,12 @@ export async function generateImageToDir(prompt: string, outputDir: string) {
 
   await fs.mkdir(outputDir, { recursive: true });
   const apiBase = config.imageApiBaseUrl.replace(/\/$/, "");
+  const spec = resolveCoverImageSpec(options.platform);
   const response = await postImageGenerationWithRetry(apiBase, config.imageApiKey, {
     model: config.imageModel,
-    prompt,
+    prompt: buildCoverImagePrompt(prompt, options.platform),
     n: 1,
-    size: "1024x1024",
+    size: spec.size,
     response_format: "b64_json",
   });
 

@@ -216,3 +216,44 @@ test("one item persona snapshot is used for every requested platform artifact", 
 
   assert.deepEqual(seenPersonaIds, ["side-hustle", "side-hustle"]);
 });
+
+test("legacy generation removes stale platform artifacts outside the active platform set", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-active-platform-artifacts-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const item = collectorItemSchema.parse({
+    id: "legacy-active-platforms",
+    number: 4,
+    url: "https://example.com/article",
+    source: "third_party",
+    collectedAt: new Date(0).toISOString(),
+    status: "processing",
+    artifactUrl: root,
+    telegramMessageId: 0,
+    telegramChatId: 0,
+    platformArtifacts: {
+      wechat: { dir: path.join(root, "wechat"), generationStatus: "generated", publishStatus: "not_started" },
+    },
+  });
+
+  const result = await generatePlatformArtifacts({
+    item,
+    platforms: ["toutiao"],
+    sourceMarkdown: "# source",
+    oldDir: root,
+    outputDirFor: (platform) => path.join(root, platform),
+    generateArticle: async ({ outputDir }) => {
+      await fs.mkdir(outputDir, { recursive: true });
+      const markdownPath = path.join(outputDir, "article.md");
+      await fs.writeFile(markdownPath, "# toutiao", "utf8");
+      return { title: "toutiao", markdown: "# toutiao", markdownPath, imagePrompt: "cover" };
+    },
+    generateCover: async ({ outputDir }) => {
+      const cover = path.join(outputDir, "cover.png");
+      await fs.writeFile(cover, "image", "utf8");
+      return cover;
+    },
+    saveItem: async () => undefined,
+  });
+
+  assert.deepEqual(Object.keys(result.platformArtifacts), ["toutiao"]);
+});

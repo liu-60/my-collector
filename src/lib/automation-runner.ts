@@ -179,7 +179,8 @@ async function processAutomationItem(
         await logItemStep(item.id, item.number, `article-llm:${input.platform}`, "success", generated.markdownPath);
         return generated;
       },
-      generateCover: ({ prompt, outputDir }) => generateImageWithCollectedFallback({
+      generateCover: ({ platform, prompt, outputDir }) => generateImageWithCollectedFallback({
+        platform,
         prompt,
         outputDir,
         oldDir: itemOldDir,
@@ -256,10 +257,17 @@ export async function generatePlatformArtifacts(input: {
     outputDir: string;
     personaId: CollectorItem["personaId"];
   }) => Promise<GeneratedArticle>;
-  generateCover?: (input: { prompt: string; outputDir: string; oldDir: string }) => Promise<string>;
+  generateCover?: (input: { platform: PlatformId; prompt: string; outputDir: string; oldDir: string }) => Promise<string>;
   saveItem: (item: CollectorItem) => Promise<void>;
 }) {
-  let updated = input.item;
+  let updated = input.item.targetPublishPlatforms.length === 0
+    ? {
+      ...input.item,
+      platformArtifacts: Object.fromEntries(
+        Object.entries(input.item.platformArtifacts).filter(([platform]) => input.platforms.includes(platform as PlatformId)),
+      ),
+    }
+    : input.item;
   const failures: string[] = [];
 
   for (const platform of input.platforms) {
@@ -299,6 +307,7 @@ export async function generatePlatformArtifacts(input: {
         itemNumber: updated.number,
       })))({
         prompt: generated.imagePrompt,
+        platform,
         outputDir,
         oldDir: input.oldDir,
       });
@@ -351,6 +360,7 @@ export async function generatePlatformArtifacts(input: {
 }
 
 async function generateImageWithCollectedFallback(input: {
+  platform: PlatformId;
   prompt: string;
   outputDir: string;
   oldDir: string;
@@ -362,7 +372,7 @@ async function generateImageWithCollectedFallback(input: {
   await logItemStep(input.itemId, input.itemNumber, "image-generation", "started", "Generating cover image");
 
   try {
-    const generatedImagePath = await (input.generateImage || generateImageToDir)(input.prompt, input.outputDir);
+    const generatedImagePath = await (input.generateImage || generateImageToDir)(input.prompt, input.outputDir, { platform: input.platform });
     if (!generatedImagePath) {
       await logItemStep(
         input.itemId,

@@ -5,25 +5,21 @@
       "key": "default",
       "personaId": "ai-developer",
       "platforms": [
-        "wechat",
-        "toutiao",
-        "baijiahao"
+        "toutiao"
       ]
     },
     {
       "key": "emotional-companion",
       "personaId": "emotional-companion",
       "platforms": [
-        "wechat"
+        "toutiao"
       ]
     },
     {
       "key": "side-hustle",
       "personaId": "side-hustle",
       "platforms": [
-        "xiaohongshu",
-        "toutiao",
-        "baijiahao"
+        "toutiao"
       ]
     }
   ]

@@ -33,20 +33,43 @@ test("records a platform publish failure without discarding its generated paths"
   assert.equal(failed.platformArtifacts.wechat?.errorMessage, "confirmation timeout");
 });
 
-test("global platform changes do not alter a queued item routing snapshot", () => {
+test("a queued bot routing snapshot remains the execution plan even when the source or global default differs", () => {
   const routed = collectorItemSchema.parse({
     ...item,
-    targetPublishPlatforms: ["wechat", "xiaohongshu", "x"],
+    targetPublishPlatforms: ["wechat", "toutiao", "xiaohongshu"],
   });
 
   assert.deepEqual(
     resolveItemPublishPlatforms(routed, ["toutiao"]),
-    ["xiaohongshu", "x", "wechat"],
+    ["toutiao", "xiaohongshu", "wechat"],
   );
 });
 
-test("legacy queued items prefer generated artifact platforms before global fallback", () => {
-  assert.deepEqual(resolveItemPublishPlatforms(item, ["toutiao"]), ["wechat"]);
+test("a WeChat source article can be published to the Toutiao-only emotional companion route", () => {
+  const routed = collectorItemSchema.parse({
+    ...item,
+    source: "wechat",
+    targetPublishPlatforms: ["toutiao"],
+    personaId: "emotional-companion",
+  });
+
+  assert.deepEqual(resolveItemPublishPlatforms(routed, ["wechat"]), ["toutiao"]);
+});
+
+test("legacy queued items only reuse generated artifacts enabled by the current configuration", () => {
+  assert.deepEqual(resolveItemPublishPlatforms(item, ["toutiao"]), ["toutiao"]);
   const withoutArtifacts = collectorItemSchema.parse({ ...item, platformArtifacts: {} });
   assert.deepEqual(resolveItemPublishPlatforms(withoutArtifacts, ["toutiao"]), ["toutiao"]);
+});
+
+test("legacy queued items retain only enabled artifact platforms when stale platform folders exist", () => {
+  const legacy = collectorItemSchema.parse({
+    ...item,
+    platformArtifacts: {
+      wechat: { dir: "C:/item/platforms/wechat", generationStatus: "generated", publishStatus: "not_started" },
+      toutiao: { dir: "C:/item/platforms/toutiao", generationStatus: "generated", publishStatus: "not_started" },
+    },
+  });
+
+  assert.deepEqual(resolveItemPublishPlatforms(legacy, ["toutiao"]), ["toutiao"]);
 });

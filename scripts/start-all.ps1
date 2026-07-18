@@ -326,8 +326,48 @@ function Stop-CollectorStack {
   Write-Host "Collector stack stopped."
 }
 
+function Get-EnabledPublishPlatforms {
+  $resolver = Join-Path $Root "scripts\print-enabled-publish-platforms.ts"
+  $tsx = Join-Path $Root "node_modules\.bin\tsx.cmd"
+  if (-not (Test-Path $resolver) -or -not (Test-Path $tsx)) {
+    throw "Unable to read enabled publish platforms: missing $resolver or $tsx"
+  }
+  $raw = & $tsx $resolver
+  if ($LASTEXITCODE -ne 0) {
+    throw "Unable to read enabled publish platforms."
+  }
+  $platforms = @($raw | ConvertFrom-Json)
+  if ($platforms.Count -eq 0) {
+    throw "No enabled publish platform is configured."
+  }
+  return $platforms
+}
+
+function Get-EnabledPlatformLoginUrls {
+  param([string[]]$Platforms)
+  $urls = @{
+    wechat = "https://mp.weixin.qq.com/"
+    toutiao = "https://mp.toutiao.com/"
+    baijiahao = "https://baijiahao.baidu.com/"
+    xiaohongshu = "https://creator.xiaohongshu.com/"
+    bilibili = "https://member.bilibili.com/"
+    x = "https://x.com/login"
+  }
+  $result = @()
+  foreach ($platform in $Platforms) {
+    if (-not $urls.ContainsKey($platform)) {
+      throw "Unsupported enabled publish platform: $platform"
+    }
+    $result += $urls[$platform]
+  }
+  return @($result | Select-Object -Unique)
+}
+
 function Save-LtoolLoginState {
-  param([string]$TargetDir)
+  param(
+    [string]$TargetDir,
+    [string[]]$Platforms
+  )
   $script = Join-Path $TargetDir "Ltool\scripts\save-edge-login-state.js"
   if (-not (Test-Path $script)) {
     Write-Warning "Ltool login state saver not found: $script"
@@ -335,7 +375,7 @@ function Save-LtoolLoginState {
   }
 
   $process = Start-Process -FilePath "node" `
-    -ArgumentList @($script, "--timeout", "15000") `
+    -ArgumentList @($script, "--platform", ($Platforms -join ","), "--timeout", "15000") `
     -WorkingDirectory $TargetDir `
     -WindowStyle Hidden `
     -Wait `
@@ -383,6 +423,9 @@ if (-not (Test-PortOpen $RedisPort)) {
 }
 
 if (-not $NoEdge) {
+  $EnabledPublishPlatforms = Get-EnabledPublishPlatforms
+  $EnabledPlatformLoginUrls = Get-EnabledPlatformLoginUrls -Platforms $EnabledPublishPlatforms
+  Write-Host "enabled publish platforms: $($EnabledPublishPlatforms -join ', ')"
   $edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
   if (Test-Path $edge) {
     $edgeArgs = @(
@@ -405,11 +448,7 @@ if (-not $NoEdge) {
       Stop-PidFile "edge-debug" "msedge\.exe.*--remote-debugging-port=9222"
       Stop-ManagedEdgeDebugProcess -ProfileDir $edgeProfileDir
     }
-    $edgeArgs += @(
-      "https://mp.toutiao.com/",
-      "https://baijiahao.baidu.com/",
-      "https://mp.weixin.qq.com/"
-    )
+    $edgeArgs += $EnabledPlatformLoginUrls
     $shouldStartEdge = $false
     if (-not (Test-PortOpen 9222)) {
       $shouldStartEdge = $true
@@ -434,7 +473,7 @@ if (-not $NoEdge) {
       if ($edgeProfileDir) { Write-Host "edge profile: $edgeProfileDir" }
     }
     if ($ResolvedContentFactoryDir) {
-      Save-LtoolLoginState -TargetDir $ResolvedContentFactoryDir
+      Save-LtoolLoginState -TargetDir $ResolvedContentFactoryDir -Platforms $EnabledPublishPlatforms
     }
   } else {
     Write-Warning "Microsoft Edge executable not found at $edge"

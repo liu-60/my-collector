@@ -11,7 +11,7 @@
     "stack:stop": "powershell -ExecutionPolicy Bypass -File scripts/start-all.ps1 -Stop",
     "content-factory:link": "powershell -ExecutionPolicy Bypass -File scripts/link-content-factory.ps1",
     "content-factory:save-login": "npm --prefix content-factory run edge:save-login",
-    "content-factory:login": "npm --prefix content-factory run edge:ltool -- --platform all",
+    "content-factory:login": "tsx scripts/open-enabled-platform-logins.ts",
     "build": "next build",
     "start": "next start",
     "receiver": "tsx scripts/telegram-receiver.ts",

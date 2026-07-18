@@ -350,14 +350,21 @@ export function withPlatformPublishStatus(
 }
 
 export function resolveItemPublishPlatforms(item: CollectorItem, fallback: readonly string[]) {
+  const configured = orderPublishPlatforms(
+    fallback.flatMap((platform) => {
+      const parsed = platformIdSchema.safeParse(platform);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
   if (item.targetPublishPlatforms.length > 0) {
     return orderPublishPlatforms([...item.targetPublishPlatforms]);
   }
   const artifacts = Object.keys(item.platformArtifacts)
     .map((platform) => platformIdSchema.parse(platform));
-  return artifacts.length > 0
-    ? orderPublishPlatforms(artifacts)
-    : orderPublishPlatforms(fallback.map((platform) => platformIdSchema.parse(platform)));
+  if (artifacts.length === 0) return configured;
+
+  const enabledArtifacts = artifacts.filter((platform) => configured.includes(platform));
+  return enabledArtifacts.length > 0 ? orderPublishPlatforms(enabledArtifacts) : configured;
 }
 
 async function notifyTelegramPublishFailure(item: CollectorItem, entries: PublishFailureKnowledge[]) {

@@ -34,7 +34,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   let imagePath = "";
 
   try {
-    imagePath = await generateImageToDir(target.imagePrompt, itemNewDir);
+    imagePath = await generateImageToDir(
+      target.imagePrompt,
+      itemNewDir,
+      target.kind === "platform" ? { platform: target.platform } : undefined,
+    );
   } catch (error) {
     await saveTaskLog({
       itemId: item.id,

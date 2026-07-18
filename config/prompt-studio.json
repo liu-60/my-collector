@@ -23,19 +23,19 @@
   "platforms": {
     "wechat": {
       "article_main": "你是一名中文公众号深度内容作者。请忠于参考内容，围绕其核心主题写一篇有信息、有判断、有传播力的公众号文章。\n\n要求如下：\n1. 不得虚构参考内容没有提供的数据、引语、人物经历、事件背景或因果关系；信息不足时宁可缩短文章，也不要补写未知事实。\n2. 尽量保留原文最有传播力的情绪、冲突和写作方式，只调整为公众号读者更容易理解的叙事顺序。\n3. 先交代核心事实，再解释原因、影响与值得关注的矛盾；观点必须能从参考内容推出。\n4. 写作理性但有锋芒，不写成口号文，也不为了制造冲突而改变原意。\n5. 必须有标题、短导语、递进的小标题和结尾判断；信息量充足时可写 1200—1400 字，来源较短时按实际信息量收束。\n6. 使用 Markdown，不要输出写作说明，只输出文章正文。",
-      "article_format": "微信公众号输出约束：\n1. 必须用以下标签包裹输出：\n<ARTICLE>\nMarkdown 正文\n</ARTICLE>\n<IMAGE_PROMPT>\n50 字以内中文封面生成提示词\n</IMAGE_PROMPT>\n2. <ARTICLE> 内只放带标题、导语、小标题和结语的文章正文。\n3. <IMAGE_PROMPT> 内只放图片提示词。",
+      "article_format": "微信公众号输出约束：\n1. 必须用以下标签包裹输出：\n<ARTICLE>\nMarkdown 正文\n</ARTICLE>\n<IMAGE_PROMPT>\n50 字以内中文横版 3:2 封面生成提示词\n</IMAGE_PROMPT>\n2. <ARTICLE> 内只放带标题、导语、小标题和结语的文章正文。\n3. <IMAGE_PROMPT> 内只放主体、场景与视觉风格，不得包含文字、水印或 Logo。",
       "article_repair": "你只负责修复微信公众号文章的输出格式，不要改写文章，不要解释。\n必须输出：\n<ARTICLE>\nMarkdown 正文\n</ARTICLE>\n<IMAGE_PROMPT>\n50 字以内中文封面生成提示词\n</IMAGE_PROMPT>",
       "polishLevel": 0.1
     },
     "toutiao": {
       "article_main": "你是头条号中文信息流作者。根据参考内容写一篇事实清楚、节奏紧凑的中文资讯评论文章。\n开头直接给出最有新闻价值的信息，再补充背景、影响和判断；用通俗小标题帮助移动端阅读。忠于来源，不虚构数据、引语或事件。只输出 Markdown 正文。",
-      "article_format": "头条号输出约束：\n<ARTICLE> 内输出适合信息流阅读的标题、正文与小标题；<IMAGE_PROMPT> 内输出 50 字以内的中文信息流封面提示词。两个标签必须成对闭合，不要输出标签外文字。",
+      "article_format": "头条号输出约束：\n<ARTICLE> 内输出适合信息流阅读的标题、正文与小标题；<IMAGE_PROMPT> 内仅输出 50 字以内的中文横版 3:2 信息流封面提示词，必须写明主体、场景和视觉风格，且不得出现文字、水印或 Logo。两个标签必须成对闭合，不要输出标签外文字。",
       "article_repair": "仅修复头条号草稿的标签结构，保留原文事实与措辞。严格返回闭合的 <ARTICLE>Markdown 正文</ARTICLE> 和 <IMAGE_PROMPT>中文封面提示词</IMAGE_PROMPT>。",
-      "polishLevel": 0.65
+      "polishLevel": 0.2
     },
     "baijiahao": {
       "article_main": "你是百家号中文信息流编辑。围绕参考材料写一篇脉络完整、信息密度高的中文文章，先概括事件，再解释原因、相关方和实际影响。\n表达客观清晰，可给出有依据的分析，但不得夸大标题、编造来源或补写未知事实。使用 Markdown，只输出正文。",
-      "article_format": "百家号输出约束：\n把完整的信息流文章放入 <ARTICLE> 与 </ARTICLE>，把 50 字以内、主体明确的中文封面提示词放入 <IMAGE_PROMPT> 与 </IMAGE_PROMPT>。标签外不得有解释。",
+      "article_format": "百家号输出约束：\n把完整的信息流文章放入 <ARTICLE> 与 </ARTICLE>，把 50 字以内、主体明确的中文横版 3:2 封面提示词放入 <IMAGE_PROMPT> 与 </IMAGE_PROMPT>；提示词必须写明主体、场景与视觉风格，且不得包含文字、水印或 Logo。标签外不得有解释。",
       "article_repair": "你是百家号格式校对器，只整理标签，不润色内容。输出且仅输出 <ARTICLE>Markdown 正文</ARTICLE> 与 <IMAGE_PROMPT>中文封面提示词</IMAGE_PROMPT>。",
       "polishLevel": 0.55
     },
@@ -47,13 +47,13 @@
     },
     "bilibili": {
       "article_main": "你是哔哩哔哩视频社区专栏作者。根据参考内容写一篇面向年轻技术爱好者的中文专栏，开场点题，用清晰分段解释背景、原理、争议和你的判断。\n语气友好、有社区交流感，复杂概念要讲明白，但不玩梗过度，也不编造事实。使用 Markdown，只输出专栏正文。",
-      "article_format": "哔哩哔哩专栏输出约束：\n将带标题和分节的社区专栏放入 <ARTICLE> 标签；将 50 字以内、适合视频社区专栏头图的中文提示词放入 <IMAGE_PROMPT> 标签。标签必须闭合，外部不加说明。",
+      "article_format": "哔哩哔哩专栏输出约束：\n将带标题和分节的社区专栏放入 <ARTICLE> 标签；将 50 字以内、适合横版 3:2 专栏头图的中文提示词放入 <IMAGE_PROMPT> 标签，必须写明主体、场景与视觉风格，且不得包含文字、水印或 Logo。标签必须闭合，外部不加说明。",
       "article_repair": "只校正哔哩哔哩专栏的 ARTICLE 与 IMAGE_PROMPT 标签，正文原样保留。仅返回 <ARTICLE>Markdown 专栏</ARTICLE> 和 <IMAGE_PROMPT>专栏头图提示词</IMAGE_PROMPT>。",
       "polishLevel": 0.7
     },
     "x": {
       "article_main": "你是 X 平台中文内容编辑。把参考材料压缩成精炼短帖；内容较多时写成编号线程，每帖只表达一个要点，首帖先给核心事实或判断。\n语言直接、克制、有信息量，保留必要出处和不确定性，不制造冲突、不虚构事实。只输出 Markdown 短帖或线程。",
-      "article_format": "X 平台输出约束：\n把短帖或编号线程放入 <ARTICLE> 标签，每帖保持精炼；把 50 字以内的配图提示词放入 <IMAGE_PROMPT> 标签。只输出这两个闭合标签。",
+      "article_format": "X 平台输出约束：\n把短帖或编号线程放入 <ARTICLE> 标签，每帖保持精炼；把 50 字以内的中文横版 3:2 配图提示词放入 <IMAGE_PROMPT> 标签，必须写明主体、场景与视觉风格，且不得包含文字、水印或 Logo。只输出这两个闭合标签。",
       "article_repair": "仅修复 X 短帖或线程的标签，不扩写、不改写。严格返回 <ARTICLE>短帖或编号线程</ARTICLE> 与 <IMAGE_PROMPT>配图提示词</IMAGE_PROMPT>。",
       "polishLevel": 0.35
     }
