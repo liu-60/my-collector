@@ -3,6 +3,7 @@ import path from "node:path";
 import sharp from "sharp";
 
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
+export const MIN_COLLECTED_IMAGE_BYTES = 20 * 1024;
 
 export async function findImagesRecursively(rootDir: string) {
   const results: string[] = [];
@@ -17,7 +18,7 @@ export async function copyLargestImageToCover(imagePaths: string[], outputDir: s
 
   const candidates = (await Promise.all(imagePaths.map(async (imagePath) => {
     const stat = await fs.stat(imagePath).catch(() => null);
-    if (!stat?.isFile()) return null;
+    if (!stat?.isFile() || stat.size < MIN_COLLECTED_IMAGE_BYTES) return null;
     const metadata = await sharp(imagePath, { failOn: "warning" }).metadata().catch(() => null);
     const extension = imageExtension(metadata?.format);
     const decoded = extension

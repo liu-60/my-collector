@@ -3,6 +3,7 @@
 import {
   CloudServerOutlined,
   ReloadOutlined,
+  RobotOutlined,
   RocketOutlined,
   SaveOutlined,
   ThunderboltOutlined,
@@ -21,17 +22,30 @@ import {
   Row,
   Space,
   Switch,
+  Tag,
   Typography,
 } from "antd";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { PublicAppConfig } from "@/lib/app-config";
-import { orderPublishPlatforms, platformDefinitions } from "@/lib/platforms";
+import { orderPublishPlatforms, platformDefinitions, type PlatformId } from "@/lib/platforms";
 
 const { Paragraph, Text, Title } = Typography;
 
 type SettingsFormValues = Omit<PublicAppConfig, "llmApiKeyConfigured" | "imageApiKeyConfigured"> & {
   llmApiKey?: string;
   imageApiKey?: string;
+};
+
+type BotRouting = {
+  key: string;
+  personaId: "ai-developer" | "emotional-companion" | "side-hustle";
+  platforms: PlatformId[];
+};
+
+const personaLabels: Record<BotRouting["personaId"], string> = {
+  "ai-developer": "专业 AI 开发",
+  "emotional-companion": "情感陪伴",
+  "side-hustle": "副业搞钱",
 };
 
 const platformDefinitionById = new Map(platformDefinitions.map((platform) => [platform.id, platform]));
@@ -46,6 +60,10 @@ export function SettingsClient() {
   const [config, setConfig] = useState<PublicAppConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [botRoutings, setBotRoutings] = useState<BotRouting[]>([]);
+  const [savedBotRoutings, setSavedBotRoutings] = useState<BotRouting[]>([]);
+  const [botRoutingLoading, setBotRoutingLoading] = useState(true);
+  const [botRoutingSaving, setBotRoutingSaving] = useState(false);
 
   const loadConfig = useCallback(async () => {
     setLoading(true);
@@ -63,12 +81,63 @@ export function SettingsClient() {
     setLoading(false);
   }, [form]);
 
+  const loadBotRoutings = useCallback(async () => {
+    setBotRoutingLoading(true);
+    try {
+      const response = await fetch("/api/telegram-bot-routing", { cache: "no-store" });
+      const body = (await response.json().catch(() => ({}))) as { bots?: BotRouting[]; error?: string };
+      if (!response.ok || !body.bots) throw new Error(body.error || "机器人发布路由加载失败");
+      setBotRoutings(body.bots);
+      setSavedBotRoutings(body.bots);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "机器人发布路由加载失败");
+    } finally {
+      setBotRoutingLoading(false);
+    }
+  }, [message]);
+
   useEffect(() => {
     loadConfig().catch((error) => {
       setLoading(false);
       message.error(error instanceof Error ? error.message : "系统设置加载失败");
     });
   }, [loadConfig, message]);
+
+  useEffect(() => {
+    void loadBotRoutings();
+  }, [loadBotRoutings]);
+
+  function updateBotRouting(key: string, platforms: PlatformId[]) {
+    setBotRoutings((current) => current.map((bot) => bot.key === key ? { ...bot, platforms } : bot));
+  }
+
+  async function saveBotRoutings() {
+    setBotRoutingSaving(true);
+    try {
+      const response = await fetch("/api/telegram-bot-routing", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bots: botRoutings.map(({ key, platforms }) => ({ key, platforms })) }),
+      });
+      const body = (await response.json().catch(() => ({}))) as { bots?: BotRouting[]; error?: string };
+      if (!response.ok || !body.bots) throw new Error(body.error || "机器人发布路由保存失败");
+      setBotRoutings(body.bots);
+      setSavedBotRoutings(body.bots);
+      message.success("机器人平台路由已保存到工程文件");
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "机器人发布路由保存失败");
+    } finally {
+      setBotRoutingSaving(false);
+    }
+  }
+
+  const botRoutingDirty = JSON.stringify(botRoutings) !== JSON.stringify(savedBotRoutings);
+  const hasBotWithoutPlatform = botRoutings.some((bot) => bot.platforms.length === 0);
+
+  function reloadBotRoutings() {
+    if (botRoutingDirty && !window.confirm("未保存的机器人平台修改会被重新加载覆盖，是否继续？")) return;
+    void loadBotRoutings();
+  }
 
   async function saveSettings(values: SettingsFormValues) {
     setSaving(true);
@@ -111,7 +180,10 @@ export function SettingsClient() {
           <Title level={1}>系统设置</Title>
           <Text type="secondary">集中维护模型、图片生成、发布平台和本机依赖启动方式。</Text>
         </div>
-        <Button icon={<ReloadOutlined />} onClick={() => loadConfig()} loading={loading}>
+        <Button icon={<ReloadOutlined />} onClick={() => {
+          void loadConfig();
+          reloadBotRoutings();
+        }} loading={loading || botRoutingLoading}>
           刷新
         </Button>
       </Flex>
@@ -223,6 +295,41 @@ export function SettingsClient() {
           <Paragraph type="secondary" className="compactParagraph">
             点击发布时会按当前勾选的平台串行执行，微信公众号固定最后；尚未接入录入脚本的平台会明确报错。
           </Paragraph>
+        </Card>
+
+        <Card className="sectionCard" title={<SectionTitle icon={<RobotOutlined />} text="机器人发布平台" />} loading={botRoutingLoading}>
+          <Flex vertical gap={12}>
+            <Alert
+              type="info"
+              showIcon
+              title="工程级路由配置"
+              description="保存到 config/telegram-bot-routing.json。断开平台只影响后续自动入队，提示词文件会保留，重新关联后可直接复用。"
+            />
+            {botRoutings.map((bot) => (
+              <Card
+                key={bot.key}
+                size="small"
+                type="inner"
+                title={<Space><Text strong>{bot.key}</Text><Tag color="purple">{personaLabels[bot.personaId]}</Tag></Space>}
+              >
+                <Checkbox.Group
+                  options={publishPlatformOptions}
+                  value={bot.platforms}
+                  onChange={(values) => updateBotRouting(bot.key, values as PlatformId[])}
+                />
+              </Card>
+            ))}
+            <Flex justify="space-between" align="center" gap={16}>
+              <Text type={hasBotWithoutPlatform ? "danger" : "secondary"}>
+                {hasBotWithoutPlatform
+                  ? "每个机器人至少保留一个发布平台后才能保存。"
+                  : "令牌和聊天白名单继续由环境变量或密钥文件管理，不会写入工程配置。"}
+              </Text>
+              <Button type="primary" icon={<SaveOutlined />} onClick={() => void saveBotRoutings()} loading={botRoutingSaving} disabled={!botRoutings.length || hasBotWithoutPlatform || !botRoutingDirty}>
+                保存机器人路由
+              </Button>
+            </Flex>
+          </Flex>
         </Card>
 
         <Flex justify="flex-end">

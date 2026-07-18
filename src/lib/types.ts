@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { platformIdSchema } from "./platforms";
+import { personaIdSchema } from "./personas";
+import { articleQualityIssueSchema } from "./article-quality";
 
 export const itemStatusSchema = z.enum([
   "unprocessed",
@@ -28,6 +30,9 @@ const platformArtifactSchema = z.object({
   imagePrompt: z.string().default(""),
   coverImagePath: z.string().default(""),
   title: z.string().default(""),
+  qualityScore: z.number().int().min(0).max(100).optional(),
+  qualityIssues: z.array(articleQualityIssueSchema).optional(),
+  qualityRevisionCount: z.number().int().min(0).optional(),
   generationStatus: z.enum(["pending", "generated", "failed"]).default("pending"),
   publishStatus: z.string().default("not_started"),
   errorMessage: z.string().default(""),
@@ -56,6 +61,20 @@ export const collectorItemSchema = z.object({
   errorMessage: z.string().default(""),
   telegramMessageId: z.number(),
   telegramChatId: z.number(),
+  telegramBotKey: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).default("default"),
+  telegramBotId: z.number().int().nonnegative().default(0),
+  telegramBotUsername: z.string().default(""),
+  telegramUpdateId: z.number().int().nonnegative().default(0),
+  targetPublishPlatforms: z.array(platformIdSchema).default([]).superRefine((platforms, context) => {
+    const seen = new Set<string>();
+    platforms.forEach((platform, index) => {
+      if (seen.has(platform)) {
+        context.addIssue({ code: "custom", message: `duplicate platform: ${platform}`, path: [index] });
+      }
+      seen.add(platform);
+    });
+  }),
+  personaId: personaIdSchema.default("ai-developer"),
 });
 
 export type ItemStatus = z.infer<typeof itemStatusSchema>;

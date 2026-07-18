@@ -4,9 +4,12 @@ import { getAppConfig } from "./app-config";
 import type { ContentOutputFormat } from "./content-skills";
 import { saveLlmLog } from "./llm-logs";
 import { safeFileName } from "./paths";
+import { personaIdSchema, type PersonaId } from "./personas";
 import type { PlatformId } from "./platforms";
-import { composeArticleSystemPrompt, getPlatformPromptContext } from "./prompt";
+import { resolvePromptComposition } from "./prompt-composition";
+import type { PromptStudioLibrary } from "./prompt-studio";
 import { systemPostJson } from "./system-http";
+import { evaluateArticleQuality, QUALITY_THRESHOLD, type ArticleQualityIssue } from "./article-quality";
 
 type ChatCompletionResponse = {
   choices?: Array<{
@@ -28,6 +31,9 @@ export type GeneratedArticle = {
   imagePrompt: string;
   // Optional for backward-compatible test and extension injectors; the built-in generator always sets it.
   contentFormat?: ContentOutputFormat;
+  qualityScore?: number;
+  qualityIssues?: ArticleQualityIssue[];
+  qualityRevisionCount?: number;
 };
 
 export type GeneratedPlatformTitles = {
@@ -35,10 +41,12 @@ export type GeneratedPlatformTitles = {
   wechatTitle: string;
 };
 
-type ArticleGenerationInput = {
+export type ArticleGenerationInput = {
   sourceMarkdown: string;
   platform: PlatformId;
   outputDir: string;
+  personaId?: PersonaId;
+  promptLibrary?: PromptStudioLibrary;
 };
 
 type CompleteArticle = (
@@ -76,24 +84,70 @@ export async function generateArticleWithCompletion(
   input: ArticleGenerationInput,
   complete: CompleteArticle,
 ) {
-  const { prompt, skills, outputFormat } = await getPlatformPromptContext(input.platform);
+  const personaId = personaIdSchema.parse(input.personaId ?? "ai-developer");
+  const composition = await resolvePromptComposition({
+    personaId,
+    platformId: input.platform,
+    library: input.promptLibrary,
+  });
+  const { outputFormat, repairPrompt, systemPrompt } = composition;
   await fs.mkdir(input.outputDir, { recursive: true });
 
   const combinedContent = await complete([
     {
       role: "system",
-      content: composeArticleSystemPrompt(prompt, skills),
+      content: systemPrompt,
     },
     {
       role: "user",
       content: `请基于以下采集到的 Markdown 参考内容生成新文章：\n\n${input.sourceMarkdown}`,
     },
   ], "文章生成", 0.7);
-  const parsed = await parseOrRepairTaggedContent({
+  let parsed = await parseOrRepairTaggedContent({
     combinedContent,
-    repairPrompt: prompt.article_repair,
+    repairPrompt,
     complete,
   });
+  let quality = evaluateArticleQuality({
+    platform: input.platform,
+    contentFormat: outputFormat,
+    markdown: parsed.markdown,
+  });
+  let qualityRevisionCount = 0;
+
+  if (quality.score < QUALITY_THRESHOLD) {
+    try {
+      const revisedContent = await complete([
+        { role: "system", content: systemPrompt },
+        {
+          role: "user",
+          content: [
+            "请基于原始采集内容重写下方草稿，并严格遵守系统提示词中的输出协议。",
+            "原始采集内容：",
+            input.sourceMarkdown,
+            "待改进草稿：",
+            parsed.markdown,
+            "确定性结构检查发现：",
+            quality.issues.map((item) => `- ${item.message}`).join("\n"),
+          ].join("\n\n"),
+        },
+      ], "文章生成", 0.7);
+      const revised = await parseOrRepairTaggedContent({
+        combinedContent: revisedContent,
+        repairPrompt,
+        complete,
+      });
+      parsed = revised;
+      quality = evaluateArticleQuality({
+        platform: input.platform,
+        contentFormat: outputFormat,
+        markdown: parsed.markdown,
+      });
+      qualityRevisionCount = 1;
+    } catch {
+      // A completed first draft remains reviewable even when the optional improvement pass fails.
+    }
+  }
   const markdown = parsed.markdown;
   const title = normalizeTitle(extractTitle(markdown));
   const extension = outputFormat === "plain_text" ? ".txt" : ".md";
@@ -109,6 +163,9 @@ export async function generateArticleWithCompletion(
     markdownPath,
     imagePrompt: parsed.imagePrompt,
     contentFormat: outputFormat,
+    qualityScore: quality.score,
+    qualityIssues: quality.issues,
+    qualityRevisionCount,
   } satisfies GeneratedArticle;
 }
 

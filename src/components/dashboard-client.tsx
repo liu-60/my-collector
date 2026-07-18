@@ -32,6 +32,7 @@ import {
   Statistic,
   Table,
   Tag,
+  Tooltip,
   Typography,
   Upload,
 } from "antd";
@@ -635,6 +636,19 @@ function OutputSourceModal({
                       <PathValue value={artifact.coverImagePath} label={`${platform.label}封面`} onCopy={onCopy} />
                     </Descriptions.Item>
                     <Descriptions.Item label="生成状态"><Tag>{artifact.generationStatus}</Tag></Descriptions.Item>
+                    {artifact.qualityScore !== undefined ? (
+                      <Descriptions.Item label="内容质量">
+                        <Space wrap>
+                          <Tag color={artifact.qualityScore >= 80 ? "green" : "orange"}>质量 {artifact.qualityScore}/100</Tag>
+                          {artifact.qualityRevisionCount ? <Tag color="blue">已重写一次</Tag> : null}
+                          {artifact.qualityIssues?.length ? (
+                            <Tooltip title={artifact.qualityIssues.map((issue) => issue.message).join("；")}>
+                              <Tag color="warning">存在检查项</Tag>
+                            </Tooltip>
+                          ) : null}
+                        </Space>
+                      </Descriptions.Item>
+                    ) : null}
                     <Descriptions.Item label="发布状态"><Tag>{artifact.publishStatus}</Tag></Descriptions.Item>
                     <Descriptions.Item label="错误">
                       <Text type={artifact.errorMessage ? "danger" : "secondary"}>{artifact.errorMessage || "暂无"}</Text>

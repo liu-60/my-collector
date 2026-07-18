@@ -451,6 +451,12 @@ if (-not (Test-PortOpen $Port)) {
 if (-not (Test-ProcessCommandLine "scripts[\\/]+telegram-receiver\.ts|npm(\.cmd)?\s+run\s+receiver")) {
   Start-NamedProcess -Name "receiver" -FilePath "npm.cmd" -ArgumentList @("run", "receiver")
 } else {
+  $receiverProcess = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and $_.CommandLine -match "$EscapedRoot.*scripts[\\/]+telegram-receiver\.ts" } |
+    Select-Object -First 1
+  if ($receiverProcess) {
+    Save-PidFile -Name "receiver" -ProcessId ([int]$receiverProcess.ProcessId)
+  }
   Write-Host "telegram receiver is already running"
 }
 

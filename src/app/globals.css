@@ -290,6 +290,21 @@ a:hover {
   padding-top: 12px;
 }
 
+.promptStudioPreview {
+  position: sticky;
+  top: 24px;
+}
+
+.promptPreviewContent {
+  margin-bottom: 0 !important;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.qualityRulesCard {
+  margin-top: 16px;
+}
+
 .editorCard {
   border: 1px solid #eef1f6;
   border-radius: 8px;
@@ -354,5 +369,9 @@ a:hover {
     align-items: flex-start !important;
     flex-direction: column;
     gap: 4px;
+  }
+
+  .promptStudioPreview {
+    position: static;
   }
 }

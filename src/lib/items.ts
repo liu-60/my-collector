@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { acquireDataLock, maintainDataLock, releaseDataLock } from "./automation-lock";
 import { detectSource } from "./source";
+import type { PersonaId } from "./personas";
+import type { PlatformId } from "./platforms";
 import { collectorItemSchema, type CollectorItem } from "./types";
 
 const INDEX_KEY = "collector:items:index";
@@ -10,9 +12,16 @@ const SEQUENCE_INDEX_KEY = "collector:items:sequence-index";
 const NUMBER_LOCK_KEY = "collector:items:number-lock";
 
 export type NewCollectorItemInput = {
+  id?: string;
   url: string;
   telegramMessageId: number;
   telegramChatId: number;
+  telegramBotKey?: string;
+  telegramBotId?: number;
+  telegramBotUsername?: string;
+  telegramUpdateId?: number;
+  targetPublishPlatforms?: PlatformId[];
+  personaId?: PersonaId;
   collectedAt?: Date;
 };
 
@@ -20,7 +29,7 @@ export function createCollectorItem(input: NewCollectorItemInput): CollectorItem
   const collectedAt = input.collectedAt ?? new Date();
 
   return collectorItemSchema.parse({
-    id: crypto.randomUUID(),
+    id: input.id ?? crypto.randomUUID(),
     number: 1,
     url: input.url,
     source: detectSource(input.url),
@@ -29,7 +38,21 @@ export function createCollectorItem(input: NewCollectorItemInput): CollectorItem
     artifactUrl: "",
     telegramMessageId: input.telegramMessageId,
     telegramChatId: input.telegramChatId,
+    telegramBotKey: input.telegramBotKey,
+    telegramBotId: input.telegramBotId,
+    telegramBotUsername: input.telegramBotUsername,
+    telegramUpdateId: input.telegramUpdateId,
+    targetPublishPlatforms: input.targetPublishPlatforms,
+    personaId: input.personaId,
   });
+}
+
+export function telegramCollectorItemId(botId: number, updateId: number, urlIndex: number) {
+  if (![botId, updateId, urlIndex].every(Number.isSafeInteger) || botId <= 0 || updateId < 0 || urlIndex < 0) {
+    throw new Error("Telegram item identity requires a positive bot id and non-negative update/index values.");
+  }
+  const digest = crypto.createHash("sha256").update(`${botId}:${updateId}:${urlIndex}`).digest("hex").slice(0, 32);
+  return `telegram-${digest}`;
 }
 
 export async function saveCollectorItems(
@@ -56,8 +79,11 @@ async function saveCollectorItemsWithLock(
   redis: Awaited<ReturnType<typeof import("./redis").getRedisClient>>,
   items: CollectorItem[],
 ) {
+  const uniqueItems = Array.from(new Map(items.map((item) => [item.id, item])).values());
+  const storedValues = await redis.mGet(uniqueItems.map((item) => `${ITEM_KEY_PREFIX}${item.id}`));
+  const { existingItems, newItems } = classifyCollectorItemsForSave(uniqueItems, storedValues);
 
-  const numberedItems = await assignNextNumbers(redis, items);
+  const numberedItems = await assignNextNumbers(redis, newItems);
   const multi = redis.multi();
 
   for (const item of numberedItems) {
@@ -72,8 +98,23 @@ async function saveCollectorItemsWithLock(
     });
   }
 
-  await multi.exec();
-  return numberedItems;
+  if (numberedItems.length > 0) await multi.exec();
+  const savedById = new Map([...existingItems, ...numberedItems.map((item) => [item.id, item] as const)]);
+  return items.map((item) => savedById.get(item.id) ?? item);
+}
+
+export function classifyCollectorItemsForSave(items: CollectorItem[], storedValues: Array<string | null>) {
+  if (items.length !== storedValues.length) {
+    throw new Error("Stored collector item lookup count does not match the save batch.");
+  }
+  const existingItems = new Map<string, CollectorItem>();
+  const newItems: CollectorItem[] = [];
+  items.forEach((item, index) => {
+    const stored = storedValues[index];
+    if (stored) existingItems.set(item.id, collectorItemSchema.parse(JSON.parse(stored)));
+    else newItems.push(item);
+  });
+  return { existingItems, newItems };
 }
 
 export async function getCollectorItem(
@@ -172,6 +213,7 @@ async function assignNextNumbers(
   redis: Awaited<ReturnType<typeof import("./redis").getRedisClient>>,
   items: CollectorItem[],
 ) {
+  if (items.length === 0) return [];
   const lockToken = crypto.randomUUID();
   await acquireNumberLock(redis, lockToken);
 

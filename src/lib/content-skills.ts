@@ -35,6 +35,10 @@ export type ContentSkill = {
 
 export type ContentSkillSummary = ContentSkillManifest;
 
+export class ContentSkillValidationError extends Error {
+  override name = "ContentSkillValidationError";
+}
+
 export type LoadedPlatformContentSkills = {
   skills: ContentSkill[];
   outputFormat: ContentOutputFormat;
@@ -87,17 +91,17 @@ export async function loadPlatformContentSkills(input: {
   for (const skillId of requestedIds) {
     const skill = byId.get(skillId);
     if (!skill) {
-      throw new Error(`未找到内容 Skill：${skillId}`);
+      throw new ContentSkillValidationError(`未找到内容 Skill：${skillId}`);
     }
     if (!skill.manifest.platforms.includes(platform)) {
-      throw new Error(`内容 Skill ${skillId} 不支持平台 ${platform}`);
+      throw new ContentSkillValidationError(`内容 Skill ${skillId} 不支持平台 ${platform}`);
     }
   }
 
   const skills = available.filter((skill) => requestedIds.has(skill.manifest.id));
   const formats = Array.from(new Set(skills.map((skill) => skill.manifest.outputFormat)));
   if (formats.length > 1) {
-    throw new Error(`内容 Skills 输出格式冲突：${formats.join("、")}`);
+    throw new ContentSkillValidationError(`内容 Skills 输出格式冲突：${formats.join("、")}`);
   }
 
   return {

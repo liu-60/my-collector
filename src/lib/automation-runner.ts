@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import sharp from "sharp";
+import { interleaveCollectedImages } from "./article-formatting";
 import { captureUrlToOld } from "./content";
 import { acquireAutomationLock, maintainAutomationLock, releaseAutomationLock } from "./automation-lock";
 import { getAppConfig } from "./app-config";
@@ -11,7 +12,7 @@ import { createCollectorItem, getCollectorItem, nextProcessableItem, saveCollect
 import { generateArticleWithDeepSeek, type GeneratedArticle } from "./llm";
 import { itemRoot, oldDir, platformDir } from "./paths";
 import type { PlatformId } from "./platforms";
-import { publishCollectorItem } from "./publish-service";
+import { publishCollectorItem, resolveItemPublishPlatforms } from "./publish-service";
 import { hasPublishReadyPlatformArtifacts } from "./publication";
 import { getRedisClient } from "./redis";
 import { clearCurrentAutomationTask, setCurrentAutomationTask } from "./task-status";
@@ -24,7 +25,7 @@ export async function drainAutomationQueue() {
 
   if (!lockToken) {
     console.log("Automation drain skipped: worker already running.");
-    return;
+    return false;
   }
   const stopLockHeartbeat = maintainAutomationLock(redis, lockToken);
 
@@ -34,6 +35,7 @@ export async function drainAutomationQueue() {
     }
 
     await clearCurrentAutomationTask();
+    return true;
   } finally {
     stopLockHeartbeat();
     await releaseAutomationLock(redis, lockToken);
@@ -138,7 +140,7 @@ async function processAutomationItem(
   try {
     const itemOldDir = oldDir(item.number);
     const appConfig = await getAppConfig();
-    const publishPlatforms = appConfig.publishPlatforms as PlatformId[];
+    const publishPlatforms = resolveItemPublishPlatforms(item, appConfig.publishPlatforms as PlatformId[]);
 
     await logItemStep(item.id, item.number, "capture", "started", item.url);
     const captured = await captureUrlToOld(item.url, itemOldDir);
@@ -169,6 +171,7 @@ async function processAutomationItem(
       item: updated,
       platforms: publishPlatforms,
       sourceMarkdown: captured.markdown,
+      sourceImagePaths: captured.imagePaths,
       oldDir: itemOldDir,
       generateArticle: async (input) => {
         await logItemStep(item.id, item.number, `article-llm:${input.platform}`, "started", "Generating article markdown");
@@ -205,7 +208,7 @@ async function processAutomationItem(
     await updateCollectorItem(redis, updated);
 
     if (readyToPublish && appConfig.autoPublishEnabled && !options.skipAutoPublish) {
-      console.log(`Publishing #${item.number}: ${appConfig.publishPlatforms.join(",")}`);
+      console.log(`Publishing #${item.number}: ${publishPlatforms.join(",")}`);
       await (options.publisher || publishCollectorItem)(item.id, { waitForLockMs: 45 * 60 * 1000 });
       const published = await getCollectorItem(redis, item.id);
       await clearCurrentAutomationTask(`Published #${item.number}`);
@@ -244,12 +247,14 @@ export async function generatePlatformArtifacts(input: {
   item: CollectorItem;
   platforms: PlatformId[];
   sourceMarkdown: string;
+  sourceImagePaths?: string[];
   oldDir: string;
   outputDirFor?: (platform: PlatformId) => string;
   generateArticle?: (input: {
     sourceMarkdown: string;
     platform: PlatformId;
     outputDir: string;
+    personaId: CollectorItem["personaId"];
   }) => Promise<GeneratedArticle>;
   generateCover?: (input: { prompt: string; outputDir: string; oldDir: string }) => Promise<string>;
   saveItem: (item: CollectorItem) => Promise<void>;
@@ -275,10 +280,18 @@ export async function generatePlatformArtifacts(input: {
 
     try {
       await fs.mkdir(outputDir, { recursive: true });
-      const generated = await (input.generateArticle ?? generateArticleWithDeepSeek)({
+      let generated = await (input.generateArticle ?? generateArticleWithDeepSeek)({
         sourceMarkdown: input.sourceMarkdown,
         platform,
         outputDir,
+        personaId: updated.personaId,
+      });
+      generated = await interleaveCollectedImages({
+        platform,
+        generated,
+        outputDir,
+        oldDir: input.oldDir,
+        sourceImagePaths: input.sourceImagePaths || [],
       });
       const coverImagePath = await (input.generateCover ?? ((coverInput) => generateImageWithCollectedFallback({
         ...coverInput,
@@ -299,6 +312,9 @@ export async function generatePlatformArtifacts(input: {
             imagePrompt: generated.imagePrompt,
             coverImagePath,
             title: generated.title,
+            ...(generated.qualityScore === undefined ? {} : { qualityScore: generated.qualityScore }),
+            ...(generated.qualityIssues === undefined ? {} : { qualityIssues: generated.qualityIssues }),
+            ...(generated.qualityRevisionCount === undefined ? {} : { qualityRevisionCount: generated.qualityRevisionCount }),
             generationStatus: "generated",
             publishStatus: "not_started",
             errorMessage: "",
@@ -434,9 +450,10 @@ async function startSelfTestFixture() {
   const smallImage = await sharp({
     create: { width: 8, height: 8, channels: 3, background: { r: 20, g: 80, b: 140 } },
   }).jpeg().toBuffer();
-  const largeImage = await sharp({
-    create: { width: 256, height: 256, channels: 4, background: { r: 180, g: 40, b: 90, alpha: 1 } },
-  }).png().toBuffer();
+  const largeImage = await sharp(
+    Buffer.from(Array.from({ length: 256 * 256 * 3 }, (_, index) => (index * 23) % 251)),
+    { raw: { width: 256, height: 256, channels: 3 } },
+  ).png({ compressionLevel: 0 }).toBuffer();
   const server = createServer((request, response) => {
     if (request.url === "/small.jpg") {
       response.writeHead(200, { "content-type": "image/jpeg" });

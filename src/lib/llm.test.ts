@@ -13,6 +13,7 @@ import {
   setPlatformPromptLibrary,
   type PlatformPromptLibrary,
 } from "./prompt";
+import { createDefaultPromptStudioLibrary } from "./prompt-studio";
 
 test("platform titles enforce short and WeChat length bands", () => {
   const result = parsePlatformTitles(JSON.stringify({
@@ -79,12 +80,31 @@ test("article generation and repair use only the requested platform prompts", as
 
   await withFakeRedis(async () => {
     await setPlatformPromptLibrary(library);
+    const promptLibrary = createDefaultPromptStudioLibrary();
+    promptLibrary.platforms.x = {
+      article_main: library.x.article_main,
+      article_format: library.x.article_format,
+      article_repair: library.x.article_repair,
+      polishLevel: library.x.polishLevel,
+    };
+    promptLibrary.platforms.wechat = {
+      article_main: library.wechat.article_main,
+      article_format: library.wechat.article_format,
+      article_repair: library.wechat.article_repair,
+      polishLevel: library.wechat.polishLevel,
+    };
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-platform-prompt-"));
 
     try {
       const normalMessages: Array<Array<{ role: "system" | "user"; content: string }>> = [];
-      await generateArticleWithCompletion(
-        { sourceMarkdown: "# 来源", platform: "x", outputDir: path.join(root, "normal") },
+      await generateArticleForTest(
+        {
+          sourceMarkdown: "# 来源",
+          platform: "x",
+          outputDir: path.join(root, "normal"),
+          personaId: "side-hustle",
+          promptLibrary,
+        },
         async (messages) => {
           normalMessages.push(messages);
           return "<ARTICLE>\n# X 正常输出\n\n正文\n</ARTICLE>\n<IMAGE_PROMPT>X 封面</IMAGE_PROMPT>";
@@ -93,10 +113,12 @@ test("article generation and repair use only the requested platform prompts", as
 
       assert.equal(normalMessages.length, 1);
       assertXGenerationSystem(normalMessages[0][0].content);
+      assert.match(normalMessages[0][0].content, /低风险副业策略师/);
+      assert.doesNotMatch(normalMessages[0][0].content, /温暖而有边界的同行者/);
 
       const repairMessages: Array<Array<{ role: "system" | "user"; content: string }>> = [];
-      await generateArticleWithCompletion(
-        { sourceMarkdown: "# 来源", platform: "x", outputDir: path.join(root, "repair") },
+      await generateArticleForTest(
+        { sourceMarkdown: "# 来源", platform: "x", outputDir: path.join(root, "repair"), promptLibrary },
         async (messages) => {
           repairMessages.push(messages);
           return repairMessages.length === 1
@@ -115,6 +137,109 @@ test("article generation and repair use only the requested platform prompts", as
   });
 });
 
+test("article generation uses the saved Prompt Studio persona-platform recipe", async () => {
+  await withFakeRedis(async () => {
+    const library = createDefaultPromptStudioLibrary();
+    library.platforms.x.article_main = "STUDIO_X_MAIN";
+    library.platforms.x.article_format = "STUDIO_X_FORMAT";
+    library.platforms.x.article_repair = "STUDIO_X_REPAIR";
+    library.personas["side-hustle"].prompt = "STUDIO_SIDE_HUSTLE_PERSONA";
+    library.recipes["side-hustle:x"].instruction = "STUDIO_RECIPE";
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-studio-runtime-"));
+    try {
+      const calls: Array<Array<{ role: "system" | "user"; content: string }>> = [];
+      await generateArticleForTest(
+        { sourceMarkdown: "# 来源", platform: "x", personaId: "side-hustle", outputDir: root, promptLibrary: library },
+        async (messages) => {
+          calls.push(messages);
+          return "<ARTICLE># 标题\n\n正文</ARTICLE><IMAGE_PROMPT>封面</IMAGE_PROMPT>";
+        },
+      );
+
+      assert.match(calls[0][0].content, /STUDIO_X_MAIN|STUDIO_X_FORMAT|STUDIO_SIDE_HUSTLE_PERSONA|STUDIO_RECIPE/);
+      assert.doesNotMatch(calls[0][0].content, /X_MAIN_ONLY|WECHAT_MAIN_FORBIDDEN/);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("revises a low quality generated article once and persists the second quality report", async () => {
+  await withFakeRedis(async () => {
+    await setPlatformPromptLibrary(structuredClone(DEFAULT_PLATFORM_PROMPTS));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-quality-revision-"));
+
+    try {
+      const calls: Array<Array<{ role: "system" | "user"; content: string }>> = [];
+      const result = await generateArticleForTest(
+        { sourceMarkdown: "# 来源\n\n原始事实", platform: "wechat", outputDir: root },
+        async (messages) => {
+          calls.push(messages);
+          return calls.length === 1
+            ? "<ARTICLE>作为 AI，我不能完成。</ARTICLE><IMAGE_PROMPT>低质封面</IMAGE_PROMPT>"
+            : "<ARTICLE># 合格标题\n\n## 背景\n\n完整内容。\n\n## 建议\n\n更多完整内容。</ARTICLE><IMAGE_PROMPT>合格封面</IMAGE_PROMPT>";
+        },
+      );
+
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1][0].content, calls[0][0].content);
+      assert.match(calls[1][1].content, /作为 AI/);
+      assert.equal(result.qualityRevisionCount, 1);
+      assert.ok(result.qualityScore >= 80);
+      assert.deepEqual(result.qualityIssues, []);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("does not loop when the one permitted quality revision remains below threshold", async () => {
+  await withFakeRedis(async () => {
+    await setPlatformPromptLibrary(structuredClone(DEFAULT_PLATFORM_PROMPTS));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-quality-no-loop-"));
+
+    try {
+      let calls = 0;
+      const result = await generateArticleForTest(
+        { sourceMarkdown: "# 来源", platform: "wechat", outputDir: root },
+        async () => {
+          calls += 1;
+          return "<ARTICLE>作为 AI，我不能完成。</ARTICLE><IMAGE_PROMPT>封面</IMAGE_PROMPT>";
+        },
+      );
+
+      assert.equal(calls, 2);
+      assert.equal(result.qualityRevisionCount, 1);
+      assert.ok(result.qualityScore < 80);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("keeps the parsed first draft when the optional quality rewrite fails", async () => {
+  await withFakeRedis(async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-quality-fallback-"));
+    try {
+      let calls = 0;
+      const result = await generateArticleForTest(
+        { sourceMarkdown: "# 来源", platform: "wechat", outputDir: root },
+        async () => {
+          calls += 1;
+          if (calls === 2) throw new Error("revision transport failed");
+          return "<ARTICLE>作为 AI，我不能完成。</ARTICLE><IMAGE_PROMPT>封面</IMAGE_PROMPT>";
+        },
+      );
+      assert.equal(calls, 2);
+      assert.equal(result.markdown, "作为 AI，我不能完成。");
+      assert.equal(result.qualityRevisionCount, 0);
+      assert.ok((result.qualityScore ?? 100) < 80);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 test("Xiaohongshu loads only its skill and writes a plain-text material", async () => {
   await withFakeRedis(async () => {
     await setPlatformPromptLibrary(structuredClone(DEFAULT_PLATFORM_PROMPTS));
@@ -122,7 +247,7 @@ test("Xiaohongshu loads only its skill and writes a plain-text material", async 
 
     try {
       const calls: Array<Array<{ role: "system" | "user"; content: string }>> = [];
-      const result = await generateArticleWithCompletion(
+      const result = await generateArticleForTest(
         { sourceMarkdown: "# 来源\n\n来源事实", platform: "xiaohongshu", outputDir: root },
         async (messages) => {
           calls.push(messages);
@@ -154,7 +279,7 @@ test("WeChat loads only its skill, keeps Markdown output, and excludes skills fr
 
     try {
       const calls: Array<Array<{ role: "system" | "user"; content: string }>> = [];
-      const result = await generateArticleWithCompletion(
+      const result = await generateArticleForTest(
         { sourceMarkdown: "# 来源\n\n来源事实", platform: "wechat", outputDir: root },
         async (messages) => {
           calls.push(messages);
@@ -181,13 +306,14 @@ test("an explicitly unloaded Xiaohongshu skill stays unloaded while the platform
   await withFakeRedis(async () => {
     const library = structuredClone(DEFAULT_PLATFORM_PROMPTS);
     library.xiaohongshu.skillIds = [];
-    await setPlatformPromptLibrary(library);
+    const promptLibrary = createDefaultPromptStudioLibrary();
+    promptLibrary.recipes["ai-developer:xiaohongshu"].skillIds = [];
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "collector-xhs-no-skill-"));
 
     try {
       let system = "";
-      const result = await generateArticleWithCompletion(
-        { sourceMarkdown: "# 来源", platform: "xiaohongshu", outputDir: root },
+      const result = await generateArticleForTest(
+        { sourceMarkdown: "# 来源", platform: "xiaohongshu", outputDir: root, promptLibrary },
         async (messages) => {
           system = messages[0].content;
           return "<ARTICLE>\n卸载后的纯文本标题\n\n正文\n</ARTICLE>\n<IMAGE_PROMPT>竖版封面</IMAGE_PROMPT>";
@@ -208,6 +334,16 @@ function assertXGenerationSystem(system: string) {
   assert.match(system, /X_FORMAT_ONLY/);
   assert.match(system, /润色程度：0\.25/);
   assert.doesNotMatch(system, /X_REPAIR_ONLY|WECHAT_|0\.95/);
+}
+
+function generateArticleForTest(
+  input: Parameters<typeof generateArticleWithCompletion>[0],
+  complete: Parameters<typeof generateArticleWithCompletion>[1],
+) {
+  return generateArticleWithCompletion({
+    ...input,
+    promptLibrary: input.promptLibrary ?? createDefaultPromptStudioLibrary(),
+  }, complete);
 }
 
 async function withFakeRedis(run: () => Promise<void>) {

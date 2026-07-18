@@ -13,7 +13,7 @@ import {
   publishPlatformArtifacts,
   writePlatformPublishManifest,
 } from "./platform-publishing";
-import { platformIdSchema } from "./platforms";
+import { orderPublishPlatforms, platformIdSchema, type PlatformId } from "./platforms";
 import {
   formatPublishFailureNotification,
   recordPublishFailureKnowledge,
@@ -36,8 +36,9 @@ export async function getCollectorItemPublishPlan(itemId: string, overrides: Rec
   let item = await getCollectorItem(redis, itemId);
   if (!item) throw new Error("not found");
   const config = await getAppConfig();
+  const platformOrder = resolveItemPublishPlatforms(item, config.publishPlatforms);
   const completed = new Set(item.publishResults.map((result) => result.platform));
-  const pending = config.publishPlatforms.filter((platform) => !completed.has(platform));
+  const pending = platformOrder.filter((platform) => !completed.has(platform));
   const prepared = await preparePublishTitles(redis, item, pending, overrides, false);
   item = prepared.item;
   return buildPlatformPublishPlan(item, pending, config.contentFactoryDir, prepared.overrides);
@@ -78,9 +79,10 @@ async function publishCollectorItemWithLock(
   }
 
   const config = await getAppConfig();
+  const platformOrder = resolveItemPublishPlatforms(item, config.publishPlatforms);
   const existingResults = options.dryRun ? [] : item.publishResults;
   const existingPlatforms = new Set(existingResults.map((result) => result.platform));
-  const platformsToPublish = config.publishPlatforms.filter((platform) => !existingPlatforms.has(platform));
+  const platformsToPublish = platformOrder.filter((platform) => !existingPlatforms.has(platform));
   const prepared = await preparePublishTitles(redis, item, platformsToPublish, options.platformTitles);
   item = prepared.item;
   const publishItemSnapshot = item;
@@ -126,7 +128,7 @@ async function publishCollectorItemWithLock(
         });
         return result;
       },
-      async (result) => persistPlatformSuccess(redis, publishItemSnapshot.id, config.publishPlatforms, result),
+      async (result) => persistPlatformSuccess(redis, publishItemSnapshot.id, platformOrder, result),
     );
     if (sequence.failures.length) {
       const failed = sequence.failures.map((failure) => `${failure.platform}: ${failure.message}`).join("\n\n");
@@ -152,7 +154,7 @@ async function publishCollectorItemWithLock(
       publishStatus: result.publishStatus || "",
       qrScreenshot: result.qrScreenshot || "",
       publishedAt,
-    })), config.publishPlatforms);
+    })), platformOrder);
     const primary = publishResults[0];
     const updated = {
       ...item,
@@ -173,10 +175,8 @@ async function publishCollectorItemWithLock(
       message: `Published platforms: ${publishResults.map((result) => result.platform).join(",")}`,
     });
     await notifyTelegramPublishResults(
-      updated.telegramChatId,
+      updated,
       publishResults,
-      updated.number,
-      updated.id,
       undefined,
       qrNotifiedPlatforms,
     ).catch(() => undefined);
@@ -187,7 +187,7 @@ async function publishCollectorItemWithLock(
     if (item) {
       if (qrNotifiedPlatforms.has("wechat") && item.telegramChatId) {
         await sendTelegramMessage(
-          item.telegramChatId,
+          telegramTarget(item),
           `#${item.number} 微信发布流程未完成，先前发送的二维码已失效，请勿继续扫码。`,
         ).catch(() => undefined);
       }
@@ -200,7 +200,7 @@ async function publishCollectorItemWithLock(
             publishStatus: result.publishStatus || "",
             qrScreenshot: result.qrScreenshot || "",
             publishedAt,
-          })), config.publishPlatforms)
+          })), platformOrder)
         : item.publishResults;
 
       let failedItem = item;
@@ -267,10 +267,8 @@ async function publishCollectorItemWithLock(
       }
       if (completedResults.length) {
         await notifyTelegramPublishResults(
-          item.telegramChatId,
+          item,
           completedResults,
-          item.number,
-          item.id,
           `#${item.number} partial publish results (overall failed)`,
           qrNotifiedPlatforms,
         ).catch(() => undefined);
@@ -351,10 +349,21 @@ export function withPlatformPublishStatus(
   };
 }
 
+export function resolveItemPublishPlatforms(item: CollectorItem, fallback: readonly string[]) {
+  if (item.targetPublishPlatforms.length > 0) {
+    return orderPublishPlatforms([...item.targetPublishPlatforms]);
+  }
+  const artifacts = Object.keys(item.platformArtifacts)
+    .map((platform) => platformIdSchema.parse(platform));
+  return artifacts.length > 0
+    ? orderPublishPlatforms(artifacts)
+    : orderPublishPlatforms(fallback.map((platform) => platformIdSchema.parse(platform)));
+}
+
 async function notifyTelegramPublishFailure(item: CollectorItem, entries: PublishFailureKnowledge[]) {
   if (!item.telegramChatId || entries.length === 0) return;
   try {
-    await sendTelegramMessage(item.telegramChatId, formatPublishFailureNotification(item.number, entries));
+    await sendTelegramMessage(telegramTarget(item), formatPublishFailureNotification(item.number, entries));
     await safeSaveTaskLog({
       itemId: item.id,
       itemNumber: item.number,
@@ -442,14 +451,12 @@ export class PublishConflictError extends Error {
 }
 
 async function notifyTelegramPublishResults(
-  chatId: number,
+  item: CollectorItem,
   results: PublishResult[],
-  itemNumber: number,
-  itemId: string,
-  heading = `#${itemNumber} publish completed`,
+  heading = `#${item.number} publish completed`,
   qrNotifiedPlatforms = new Set<string>(),
 ) {
-  if (!chatId) {
+  if (!item.telegramChatId) {
     return;
   }
 
@@ -459,23 +466,23 @@ async function notifyTelegramPublishResults(
   });
 
   try {
-    await sendTelegramMessage(chatId, [heading, ...lines].join("\n"));
+    await sendTelegramMessage(telegramTarget(item), [heading, ...lines].join("\n"));
     for (const result of results) {
       if (result.qrScreenshot && !qrNotifiedPlatforms.has(result.platform)) {
-        await sendTelegramPhoto(chatId, result.qrScreenshot, `#${itemNumber} 微信发布二维码（发布已确认）`);
+        await sendTelegramPhoto(telegramTarget(item), result.qrScreenshot, `#${item.number} 微信发布二维码（发布已确认）`);
       }
     }
     await safeSaveTaskLog({
-      itemId,
-      itemNumber,
+      itemId: item.id,
+      itemNumber: item.number,
       step: "telegram-callback",
       status: "success",
-      message: `Sent publish callback for #${itemNumber}`,
+      message: `Sent publish callback for #${item.number}`,
     });
   } catch (error) {
     await safeSaveTaskLog({
-      itemId,
-      itemNumber,
+      itemId: item.id,
+      itemNumber: item.number,
       step: "telegram-callback",
       status: "failed",
       message: error instanceof Error ? error.message : "Telegram callback failed",
@@ -491,7 +498,7 @@ async function notifyTelegramPublishEvent(
   if (!item.telegramChatId) return false;
   try {
     await sendTelegramPhoto(
-      item.telegramChatId,
+      telegramTarget(item),
       event.qrScreenshot,
       `#${item.number} 微信发布二维码。请在约 ${event.validForMinutes} 分钟内扫码并完成管理员确认；系统会保持浏览器打开并等待确认结果。`,
     );
@@ -513,6 +520,10 @@ async function notifyTelegramPublishEvent(
     });
     return false;
   }
+}
+
+function telegramTarget(item: CollectorItem) {
+  return { botKey: item.telegramBotKey, botId: item.telegramBotId, chatId: item.telegramChatId };
 }
 
 function mergePublishResults(

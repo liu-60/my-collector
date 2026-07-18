@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { withPlatformPublishStatus } from "./publish-service";
+import { resolveItemPublishPlatforms, withPlatformPublishStatus } from "./publish-service";
 import { collectorItemSchema } from "./types";
 
 const item = collectorItemSchema.parse({
@@ -31,4 +31,22 @@ test("records a platform publish failure without discarding its generated paths"
   const failed = withPlatformPublishStatus(item, "wechat", "failed", "confirmation timeout");
   assert.equal(failed.platformArtifacts.wechat?.dir, "C:/item/platforms/wechat");
   assert.equal(failed.platformArtifacts.wechat?.errorMessage, "confirmation timeout");
+});
+
+test("global platform changes do not alter a queued item routing snapshot", () => {
+  const routed = collectorItemSchema.parse({
+    ...item,
+    targetPublishPlatforms: ["wechat", "xiaohongshu", "x"],
+  });
+
+  assert.deepEqual(
+    resolveItemPublishPlatforms(routed, ["toutiao"]),
+    ["xiaohongshu", "x", "wechat"],
+  );
+});
+
+test("legacy queued items prefer generated artifact platforms before global fallback", () => {
+  assert.deepEqual(resolveItemPublishPlatforms(item, ["toutiao"]), ["wechat"]);
+  const withoutArtifacts = collectorItemSchema.parse({ ...item, platformArtifacts: {} });
+  assert.deepEqual(resolveItemPublishPlatforms(withoutArtifacts, ["toutiao"]), ["toutiao"]);
 });

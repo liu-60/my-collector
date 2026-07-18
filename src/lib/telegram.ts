@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import { promisify } from "node:util";
+import { resolveTelegramBotBinding } from "./telegram-bots";
 
 const execFileAsync = promisify(execFile);
 
@@ -8,25 +9,27 @@ type TelegramApiResponse<T> =
   | { ok: true; result: T }
   | { ok: false; description?: string };
 
-export async function sendTelegramMessage(chatId: number, text: string) {
-  await telegramApi("sendMessage", {
-    chat_id: String(chatId),
+export type TelegramCallbackTarget = number | { botKey: string; botId?: number; chatId: number };
+
+export async function sendTelegramMessage(target: TelegramCallbackTarget, text: string) {
+  await telegramApi(target, "sendMessage", {
+    chat_id: String(callbackChatId(target)),
     text,
     disable_web_page_preview: "false",
   });
 }
 
-export async function sendTelegramPhoto(chatId: number, photoPath: string, caption: string) {
+export async function sendTelegramPhoto(target: TelegramCallbackTarget, photoPath: string, caption: string) {
   await fs.access(photoPath);
-  await telegramMultipartApi("sendPhoto", {
-    chat_id: String(chatId),
+  await telegramMultipartApi(target, "sendPhoto", {
+    chat_id: String(callbackChatId(target)),
     caption,
     photoPath,
   });
 }
 
-async function telegramApi<T>(method: string, params: Record<string, string>) {
-  const token = requiredTelegramToken();
+async function telegramApi<T>(target: TelegramCallbackTarget, method: string, params: Record<string, string>) {
+  const token = await requiredTelegramToken(target);
   const { stdout } = await execFileAsync("powershell.exe", [
     "-NoProfile",
     "-NonInteractive",
@@ -60,10 +63,11 @@ $response | ConvertTo-Json -Depth 50 -Compress
 }
 
 async function telegramMultipartApi<T>(
+  target: TelegramCallbackTarget,
   method: string,
   params: { chat_id: string; caption: string; photoPath: string },
 ) {
-  const token = requiredTelegramToken();
+  const token = await requiredTelegramToken(target);
   const { stdout } = await execFileAsync("powershell.exe", [
     "-NoProfile",
     "-NonInteractive",
@@ -105,10 +109,24 @@ $content
   return payload.result;
 }
 
-function requiredTelegramToken() {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  if (!token) {
-    throw new Error("TELEGRAM_BOT_TOKEN is required for Telegram callback.");
+function callbackChatId(target: TelegramCallbackTarget) {
+  return typeof target === "number" ? target : target.chatId;
+}
+
+async function requiredTelegramToken(target: TelegramCallbackTarget) {
+  if (typeof target !== "number") {
+    const binding = await resolveTelegramBotBinding(target.botKey);
+    if (target.botId && binding.expectedBotId && target.botId !== binding.expectedBotId) {
+      throw new Error(
+        `Telegram bot identity drift for "${target.botKey}": expected ${binding.expectedBotId}, item snapshot ${target.botId}.`,
+      );
+    }
+    if (!binding.allowedChatIds.includes(target.chatId)) {
+      throw new Error(`Telegram chat ${target.chatId} is not allowed for bot "${target.botKey}".`);
+    }
+    return binding.token;
   }
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) throw new Error("TELEGRAM_BOT_TOKEN is required for Telegram callback.");
   return token;
 }

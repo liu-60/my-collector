@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadPlatformContentSkills } from "./content-skills";
+import { PERSONA_DEFINITIONS } from "./personas";
 import {
   DEFAULT_PLATFORM_PROMPTS,
   composeArticleSystemPrompt,
@@ -62,6 +63,26 @@ test("composes role, skills, output protocol, and polish constraints in a stable
 
   assert.ok(roleIndex < skillIndex && skillIndex < formatIndex && formatIndex < polishIndex);
   assert.match(system, /示例只用于说明格式，不得作为参考内容中的事实/);
+});
+
+test("composes platform, persona, skills, protocol, and polish in that order", async () => {
+  const { skills } = await loadPlatformContentSkills({
+    platform: "wechat",
+    skillIds: ["wechat-gzh-compatible-article"],
+  });
+  const persona = PERSONA_DEFINITIONS["ai-developer"];
+  const system = composeArticleSystemPrompt(validPromptSet, skills, persona);
+  const roleIndex = system.indexOf("目标平台专属主提示词");
+  const personaIndex = system.indexOf("实战型 AI 开发合伙人");
+  const skillIndex = system.indexOf("CONTENT_SKILL id=\"wechat-gzh-compatible-article\"");
+  const formatIndex = system.indexOf("目标平台专属格式");
+  const polishIndex = system.indexOf("润色程度：0.75");
+
+  assert.ok(roleIndex < personaIndex);
+  assert.ok(personaIndex < skillIndex);
+  assert.ok(skillIndex < formatIndex);
+  assert.ok(formatIndex < polishIndex);
+  assert.match(system, /<PERSONA id="ai-developer">/);
 });
 
 test("configures isolated default skills for WeChat and Xiaohongshu", () => {

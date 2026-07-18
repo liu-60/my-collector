@@ -5,6 +5,7 @@ import {
   type ContentSkill,
 } from "./content-skills";
 import { getRedisClient } from "./redis";
+import type { PersonaDefinition } from "./personas";
 import { platformIdSchema, type PlatformId } from "./platforms";
 
 export type PromptKey = "article_main" | "article_format" | "article_repair";
@@ -152,9 +153,14 @@ export const DEFAULT_PROMPTS: PromptLibrary = {
   },
 };
 
-export function composeArticleSystemPrompt(prompt: PlatformPromptSet, skills: ContentSkill[] = []) {
+export function composeArticleSystemPrompt(
+  prompt: PlatformPromptSet,
+  skills: ContentSkill[] = [],
+  persona?: PersonaDefinition,
+) {
   return [
     prompt.article_main,
+    persona ? `<PERSONA id="${persona.id}">\n${persona.prompt}\n</PERSONA>` : "",
     renderContentSkillsPrompt(skills),
     prompt.article_format,
     `润色程度：${prompt.polishLevel}。0 表示尽量保持原文；1 表示可在事实范围内加入鲜明判断；不得虚构。`,

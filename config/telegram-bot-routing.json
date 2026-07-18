@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "bots": [
+    {
+      "key": "default",
+      "personaId": "ai-developer",
+      "platforms": [
+        "wechat",
+        "toutiao",
+        "baijiahao"
+      ]
+    },
+    {
+      "key": "emotional-companion",
+      "personaId": "emotional-companion",
+      "platforms": [
+        "wechat"
+      ]
+    },
+    {
+      "key": "side-hustle",
+      "personaId": "side-hustle",
+      "platforms": [
+        "xiaohongshu",
+        "toutiao",
+        "baijiahao"
+      ]
+    }
+  ]
+}

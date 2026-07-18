@@ -1,136 +1,117 @@
 import { config } from "dotenv";
 import { execFile } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 import { drainAutomationQueue } from "../src/lib/automation-runner";
-import { extractUrls } from "../src/lib/links";
-import { createCollectorItem, saveCollectorItems } from "../src/lib/items";
+import { saveCollectorItems } from "../src/lib/items";
 import { getRedisClient } from "../src/lib/redis";
+import {
+  loadTelegramBotBindings,
+  resolveTelegramBotBinding,
+  validateTelegramBotIdentities,
+  type TelegramBotBinding,
+} from "../src/lib/telegram-bots";
+import {
+  botOffsetKey,
+  createAutomationDrainTrigger,
+  processTelegramUpdate,
+  type TelegramBotIdentity,
+  type TelegramUpdate,
+} from "../src/lib/telegram-receiver";
 import { saveTaskLog } from "../src/lib/task-logs";
 
 config({ path: ".env.local", override: true });
+registerReceiverPid();
 
-const token = process.env.TELEGRAM_BOT_TOKEN;
 const execFileAsync = promisify(execFile);
-
-if (!token) {
-  throw new Error("TELEGRAM_BOT_TOKEN is required.");
-}
-
-const LAST_UPDATE_KEY = "collector:telegram:last-update-id";
-const PROCESSED_UPDATES_KEY = "collector:telegram:processed-updates";
+const PROCESSED_UPDATE_TTL_SECONDS = 30 * 24 * 60 * 60;
+const triggerAutomationDrain = createAutomationDrainTrigger(
+  drainAutomationQueue,
+  (error) => console.error("Automation drain failed:", safeErrorMessage(error)),
+);
 
 type TelegramApiResponse<T> =
-  | {
-      ok: true;
-      result: T;
-    }
-  | {
-      ok: false;
-      description?: string;
-    };
-
-type TelegramUpdate = {
-  update_id: number;
-  message?: {
-    message_id: number;
-    text?: string;
-    chat: {
-      id: number;
-    };
-  };
-};
-
-type TelegramUser = {
-  username?: string;
-};
+  | { ok: true; result: T }
+  | { ok: false; description?: string };
 
 async function main() {
+  const bindings = await loadTelegramBotBindings();
+  const identities = validateTelegramBotIdentities(
+    bindings,
+    await Promise.all(bindings.map(resolveBotIdentity)),
+  );
+  console.log(`Starting ${bindings.length} Telegram bot receiver(s).`);
+  await Promise.all(bindings.map((binding, index) => runBotPollingLoop(binding, identities[index])));
+}
+
+async function resolveBotIdentity(binding: TelegramBotBinding) {
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    try {
+      return await telegramApi<TelegramBotIdentity>(binding.token, "getMe");
+    } catch (error) {
+      console.error(`[${binding.key}] Telegram identity error:`, safeErrorMessage(error));
+      if (attempt === 5) throw error;
+      await sleep(3000);
+    }
+  }
+  throw new Error(`Telegram identity preflight exhausted for "${binding.key}".`);
+}
+
+async function runBotPollingLoop(binding: TelegramBotBinding, identity: TelegramBotIdentity) {
   const redis = await getRedisClient();
-  const botInfo = await telegramApi<TelegramUser>("getMe");
-  const username = botInfo.username ? `@${botInfo.username}` : "the bot";
-  const storedUpdateId = await redis.get(LAST_UPDATE_KEY);
+
+  const username = identity.username ? `@${identity.username}` : `bot:${identity.id}`;
+  const lastUpdateKey = botOffsetKey(identity.id);
+  const storedUpdateId = await redis.get(lastUpdateKey);
   let offset = storedUpdateId ? Number(storedUpdateId) + 1 : undefined;
 
-  console.log(`Telegram receiver connected to ${username}.`);
-  console.log(`Polling starts at offset ${offset ?? "pending queue"}.`);
+  console.log(`[${binding.key}] connected to ${username}; polling offset ${offset ?? "pending queue"}.`);
 
   while (true) {
     try {
-      const updates = await telegramApi<TelegramUpdate[]>("getUpdates", {
+      const updates = await telegramApi<TelegramUpdate[]>(binding.token, "getUpdates", {
         timeout: "25",
         ...(offset ? { offset: String(offset) } : {}),
         allowed_updates: JSON.stringify(["message"]),
       });
 
       for (const update of updates) {
-        await processUpdate(update);
+        const currentBinding = await resolveTelegramBotBinding(binding.key, true);
+        const result = await processTelegramUpdate(currentBinding, identity, update, {
+          isProcessed: async (key, updateId) => Boolean(await redis.sIsMember(key, updateId)),
+          markProcessed: async (key, updateId) => {
+            await redis.multi().sAdd(key, updateId).expire(key, PROCESSED_UPDATE_TTL_SECONDS).exec();
+          },
+          saveItems: (items) => saveCollectorItems(redis, items),
+          reply: async (chatId, text) => {
+            await telegramApi(binding.token, "sendMessage", { chat_id: String(chatId), text });
+          },
+          triggerAutomationDrain,
+          onItemsSaved: async (items) => {
+            for (const item of items) {
+              await saveTaskLog({
+                itemId: item.id,
+                itemNumber: item.number,
+                step: "telegram-received",
+                status: "success",
+                message: `${item.url} via ${item.telegramBotKey} -> ${item.targetPublishPlatforms.join(",")}`,
+              });
+            }
+          },
+        });
         offset = update.update_id + 1;
-        await redis.set(LAST_UPDATE_KEY, String(update.update_id));
+        await redis.set(lastUpdateKey, String(update.update_id));
+        console.log(`[${binding.key}] update ${update.update_id}: saved ${result.savedCount}.`);
       }
     } catch (error) {
-      console.error("Telegram polling error:", error);
+      console.error(`[${binding.key}] Telegram polling error:`, safeErrorMessage(error));
       await sleep(3000);
     }
   }
 }
 
-async function processUpdate(update: TelegramUpdate) {
-  const redis = await getRedisClient();
-  const updateId = String(update.update_id);
-  const alreadyProcessed = await redis.sIsMember(PROCESSED_UPDATES_KEY, updateId);
-
-  if (alreadyProcessed) {
-    return;
-  }
-
-  const message = update.message;
-
-  if (!message?.text) {
-    await redis.sAdd(PROCESSED_UPDATES_KEY, updateId);
-    return;
-  }
-
-  const urls = extractUrls(message.text);
-
-  if (urls.length === 0) {
-    await redis.sAdd(PROCESSED_UPDATES_KEY, updateId);
-    await reply(message.chat.id, "No link detected. Send a message that contains a URL.");
-    console.log(`Update ${update.update_id}: no URL.`);
-    return;
-  }
-
-  const items = urls.map((url) =>
-    createCollectorItem({
-      url,
-      telegramMessageId: message.message_id,
-      telegramChatId: message.chat.id,
-    }),
-  );
-
-  const savedItems = await saveCollectorItems(redis, items);
-  for (const item of savedItems) {
-    await saveTaskLog({
-      itemId: item.id,
-      itemNumber: item.number,
-      step: "telegram-received",
-      status: "success",
-      message: item.url,
-    });
-  }
-  await redis.sAdd(PROCESSED_UPDATES_KEY, updateId);
-  triggerAutomationDrain();
-  await reply(message.chat.id, `Received ${items.length} link(s).`);
-  console.log(`Update ${update.update_id}: saved ${items.length} link(s).`);
-}
-
-function triggerAutomationDrain() {
-  void drainAutomationQueue().catch((error: unknown) => {
-    console.error("Automation drain failed:", error);
-  });
-  console.log("Automation drain triggered in receiver process.");
-}
-
-async function telegramApi<T>(method: string, params: Record<string, string> = {}) {
+async function telegramApi<T>(token: string, method: string, params: Record<string, string> = {}) {
   const { stdout } = await execFileAsync("powershell.exe", [
     "-NoProfile",
     "-NonInteractive",
@@ -159,27 +140,34 @@ $response | ConvertTo-Json -Depth 50 -Compress
   });
 
   const payload = JSON.parse(stdout.replace(/^\uFEFF/, "")) as TelegramApiResponse<T>;
-
   if (!payload.ok) {
     throw new Error(`Telegram ${method} failed: ${payload.description ?? "unknown error"}`);
   }
-
   return payload.result;
 }
 
-async function reply(chatId: number, text: string) {
-  try {
-    await telegramApi("sendMessage", {
-      chat_id: String(chatId),
-      text,
-    });
-  } catch (error) {
-    console.error("Telegram reply failed:", error);
-  }
+function safeErrorMessage(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/bot\d+:[A-Za-z0-9_-]+/g, "bot[REDACTED]");
 }
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function registerReceiverPid() {
+  const runtimeDir = path.resolve(".runtime");
+  const pidPath = path.join(runtimeDir, "receiver.pid.json");
+  mkdirSync(runtimeDir, { recursive: true });
+  writeFileSync(pidPath, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), "ascii");
+  process.on("exit", () => {
+    try {
+      const current = JSON.parse(readFileSync(pidPath, "utf8")) as { pid?: number };
+      if (current.pid === process.pid) rmSync(pidPath, { force: true });
+    } catch {
+      // Another process may already have replaced or removed the PID file.
+    }
+  });
 }
 
 await main();
